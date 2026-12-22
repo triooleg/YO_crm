@@ -109,6 +109,57 @@ pgTest('calculation, tax, FX, scope, period and dependency identities do not ali
   assert.equal((await f.get({ ...input, dependencies: ['orders', 'payments', 'orders'] })).hit, true);
 });
 
+pgTest('order-source projections isolate warm upgrades and rollbacks while sharing source-independent tax artifacts', async t => {
+  const f = await fixture(t);
+  const finance = '../src/finance/finance-persistent-report.ts';
+  const legacyVersion = (name, version = 1) => `${name}-v${version}`;
+  const versionIn = (path, name) => {
+    const source = readFileSync(new URL(path, import.meta.url), 'utf8');
+    const version = source.match(new RegExp(`'${name}-v([0-9]+)'`))?.[1];
+    assert.ok(version, name);
+    return legacyVersion(name, version);
+  };
+  for (const [scope, name, path] of [
+    ['finance:UAH:2:2026-10-15:standard', 'finance-projection', finance],
+    ['cash-month:UAH', 'cash-period', finance],
+    ['fiscal-period:UAH:current:historical:fixture', 'fiscal-period', finance],
+    ['sales-statistics:UAH:fixture', 'sales-statistics', '../src/overview/sales-statistics.service.ts'],
+  ]) {
+    const legacy = { ...input, scope, calculationVersion: legacyVersion(name) };
+    const candidate = { ...legacy, calculationVersion: versionIn(path, name) };
+    const warmed = await f.get(candidate, async () => ({ payload: { orderSource: 'WHATSAPP' } }));
+    const rollback = new FinancePeriodCache(f.prisma);
+    const restored = await rollback.read(legacy, f.read, async () => ({ payload: { orderSource: 'MANUAL' } }));
+    assert.equal(restored.hit, false, `${scope}: rollback must miss even with a candidate artifact at the same source revision`);
+    assert.equal(restored.payload.orderSource, 'MANUAL');
+    assert.equal(restored.sourceRevision, warmed.sourceRevision);
+    assert.notEqual(restored.key, warmed.key);
+    const noReads = async () => assert.fail(`${scope}: a compatible warm artifact should be reused`);
+    assert.equal((await rollback.read(legacy, noReads, noReads)).payload.orderSource, 'MANUAL');
+    assert.equal((await f.cache.read(candidate, noReads, noReads)).payload.orderSource, 'WHATSAPP');
+
+    const warmLegacy = { ...legacy, period: '2026-09' };
+    const oldArtifact = await f.get(warmLegacy, async () => ({ payload: { orderSource: 'MANUAL' } }));
+    const upgraded = await f.get({ ...candidate, period: warmLegacy.period }, async () => ({ payload: { orderSource: 'WHATSAPP' } }));
+    assert.equal(upgraded.hit, false, `${scope}: upgrade must miss a warm legacy artifact`);
+    assert.notEqual(upgraded.key, oldArtifact.key);
+    assert.equal(upgraded.payload.orderSource, 'WHATSAPP');
+    assert.equal((await rollback.read(warmLegacy, noReads, noReads)).payload.orderSource, 'MANUAL');
+  }
+  for (const [scope, name, oldVersion, path] of [
+    ['tax-ledger', 'tax-read-model', 1, '../src/finance/finance-report.service.ts'],
+    ['tax-inputs', 'tax-inputs', 2, '../src/taxes/taxes.service.ts'],
+    ['tax-report:fixture', 'tax-report', 3, '../src/taxes/taxes.service.ts'],
+  ]) {
+    const legacy = { ...input, scope, calculationVersion: legacyVersion(name, oldVersion) };
+    const warmed = await f.get(legacy);
+    const noReads = async () => assert.fail(`${scope}: source-independent artifact was invalidated`);
+    const candidate = await f.cache.read({ ...legacy, calculationVersion: versionIn(path, name) }, noReads, noReads);
+    assert.equal(candidate.key, warmed.key);
+    assert.equal(candidate.hit, true);
+  }
+});
+
 pgTest('revision change during external projection discards result and retries sources in a fresh RR transaction', async t => {
   const f = await fixture(t); let calls = 0;
   const result = await f.get(input, async amount => {

@@ -15,6 +15,7 @@ export type MetaInboundMessage = {
    * Optional for legacy callers/envelopes: absence is not historical evidence.
    */
   originalTimestamp?: string | null;
+  directReplyRecipientId?: string | null;
   metadata: {
     messageType: string;
     attachmentTypes?: string[];
@@ -624,7 +625,9 @@ function messengerMessages(payload: AnyRecord, channel: "FACEBOOK" | "INSTAGRAM"
     const attachmentLabel: Record<string, string> = { image: "[Фото]", video: "[Видео]", audio: "[Аудио]", file: "[Файл]", fallback: "[Вложение]", sticker: "[Стикер]" };
     const content = String(message.text || attachments.map(x => attachmentLabel[x.type] || "[Вложение]").join("\n")).trim().slice(0, 5000);
     if (!content) continue;
-    output.push({ channel, externalSenderId: String(event.sender.id), externalMessageId: String(message.mid), content, receiverId: String(entry.id || event.recipient?.id || "") || undefined, receivedAt: asDate(event.timestamp), originalTimestamp: originalMetaTimestamp(event.timestamp), metadata: { messageType: message.text ? "text" : attachmentTypes[0] || "attachment", ...(source === "standby" ? { handoverSource: "standby" } : {}), ...(attachmentTypes.length ? { attachmentTypes, attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(engagement?{engagement}:{}) } });
+    output.push({ channel, externalSenderId: String(event.sender.id), externalMessageId: String(message.mid), content, receiverId: String(entry.id || event.recipient?.id || "") || undefined, receivedAt: asDate(event.timestamp), originalTimestamp: originalMetaTimestamp(event.timestamp), ...(channel === "INSTAGRAM" ? {
+      directReplyRecipientId: event.recipient?.id == null ? null : String(event.recipient.id),
+    } : {}), metadata: { messageType: message.text ? "text" : attachmentTypes[0] || "attachment", ...(source === "standby" ? { handoverSource: "standby" } : {}), ...(attachmentTypes.length ? { attachmentTypes, attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(engagement?{engagement}:{}) } });
   }
   return output;
 }

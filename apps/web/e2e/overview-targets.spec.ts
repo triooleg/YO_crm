@@ -39,12 +39,12 @@ test('Inbox deep link keeps the name filter and opens the exact client and chann
  await page.goto('/?'+new URLSearchParams({section:'inbox',clientId:'client',clientName:contact.displayName,conversationId:'ig',channel:'INSTAGRAM'}));
  const search=page.locator('.communications-search-field input');
  await expect(search).toHaveValue(contact.displayName);
- await expect(page.getByLabel('Канал ответа',{exact:true})).toHaveValue('INSTAGRAM');
+ await expect(page.getByRole('group',{name:'Канал ответа',exact:true}).getByRole('button',{name:'Instagram',exact:true})).toHaveAttribute('aria-pressed','true');
  await expect.poll(()=>calls.filter(call=>call.path==='/api/communications').at(-1)?.query.get('search')).toBe(contact.displayName);
  expect(calls.some(call=>call.path==='/api/communications/namesake')).toBe(false);
  await page.reload();
  await expect(search).toHaveValue(contact.displayName);
- await expect(page.getByLabel('Канал ответа',{exact:true})).toHaveValue('INSTAGRAM');
+ await expect(page.getByRole('group',{name:'Канал ответа',exact:true}).getByRole('button',{name:'Instagram',exact:true})).toHaveAttribute('aria-pressed','true');
 });
 
 test('typing a trailing space does not cancel a pending Inbox search',async({page})=>{
@@ -74,7 +74,7 @@ test('global search starts a fresh Inbox search and browser Back restores the cl
  await expect(page).toHaveURL(/section=tasks/);
  await page.goBack();
  await expect(search).toHaveValue(contact.displayName);
- await expect(page.getByLabel('Канал ответа',{exact:true})).toHaveValue('INSTAGRAM');
+ await expect(page.getByRole('group',{name:'Канал ответа',exact:true}).getByRole('button',{name:'Instagram',exact:true})).toHaveAttribute('aria-pressed','true');
  await page.goForward();
  await expect(page).toHaveURL(/section=tasks/);
  await page.goForward();
@@ -110,11 +110,11 @@ test('missing task shows an explicit error and never opens another task',async({
 test('Inbox rejects mismatched conversation identity before any read mark',async({page})=>{
  const calls=await inbox(page);await page.goto('/?section=inbox&clientId=client&conversationId=fb&channel=INSTAGRAM');
  await expect(page.getByText('Диалог из перехода не найден или недоступен',{exact:true})).toBeVisible();
- await expect(page.getByLabel('Канал ответа',{exact:true})).toHaveCount(0);expect(calls.filter(call=>call.method!=='GET')).toEqual([]);
+ await expect(page.getByRole('group',{name:'Канал ответа',exact:true})).toHaveCount(0);expect(calls.filter(call=>call.method!=='GET')).toEqual([]);
 });
 test('Inbox conversation context without client id never falls back to the first client',async({page})=>{
  const calls=await inbox(page);await page.goto('/?section=inbox&conversationId=ig&channel=INSTAGRAM');
- await expect(page.getByText('Диалог из перехода не найден или недоступен',{exact:true})).toBeVisible();await expect(page.getByLabel('Канал ответа',{exact:true})).toHaveCount(0);
+ await expect(page.getByText('Диалог из перехода не найден или недоступен',{exact:true})).toBeVisible();await expect(page.getByRole('group',{name:'Канал ответа',exact:true})).toHaveCount(0);
  expect(calls.filter(call=>call.method!=='GET')).toEqual([]);
 });
 for(const [name,context,error] of [
@@ -123,21 +123,21 @@ for(const [name,context,error] of [
 ])test(`Inbox recovers from ${name} only after explicit contact selection`,async({page})=>{
  test.setTimeout(60_000);
  const calls=await inbox(page);await page.goto(`/?section=inbox&${context}`,{waitUntil:'domcontentloaded'});
- await expect(page.getByText(name==='missing client'?/^(Клиент из перехода не найден во входящих|Диалог из перехода не найден или недоступен)$/:error,{exact:true})).toBeVisible({timeout:30_000});await expect(page.getByLabel('Канал ответа',{exact:true})).toHaveCount(0);
+ await expect(page.getByText(name==='missing client'?/^(Клиент из перехода не найден во входящих|Диалог из перехода не найден или недоступен)$/:error,{exact:true})).toBeVisible({timeout:30_000});await expect(page.getByRole('group',{name:'Канал ответа',exact:true})).toHaveCount(0);
  expect(calls.filter(call=>call.method!=='GET')).toEqual([]);
- await page.reload({waitUntil:'domcontentloaded'});await expect(page.getByLabel('Канал ответа',{exact:true})).toHaveCount(0);
+ await page.reload({waitUntil:'domcontentloaded'});await expect(page.getByRole('group',{name:'Канал ответа',exact:true})).toHaveCount(0);
  await expect(page.locator('.communications-client-list>button')).toHaveCount(1);
  await page.locator('.communications-client-list>button').first().click();
- await expect(page.getByLabel('Канал ответа',{exact:true})).toHaveValue('FACEBOOK');
+ await expect(page.getByRole('group',{name:'Канал ответа',exact:true}).getByRole('button',{name:'Facebook',exact:true})).toHaveAttribute('aria-pressed','true');
  await expect(page.getByText('Диалог из перехода не найден или недоступен',{exact:true})).toHaveCount(0);
  for(const key of ['clientId','conversationId','channel'])expect(new URL(page.url()).searchParams.has(key)).toBe(false);
- await page.reload({waitUntil:'domcontentloaded'});await expect(page.getByLabel('Канал ответа',{exact:true})).toHaveValue('FACEBOOK');
+ await page.reload({waitUntil:'domcontentloaded'});await expect(page.getByRole('group',{name:'Канал ответа',exact:true}).getByRole('button',{name:'Facebook',exact:true})).toHaveAttribute('aria-pressed','true');
 });
 test('Inbox rejects a matching preview when the detail response has another conversation id',async({page})=>{
  const calls=await inbox(page);
  await page.route(url=>url.pathname==='/api/communications/client'&&url.searchParams.has('channel'),route=>route.fulfill({json:{id:'fb',clientId:'client',channel:'INSTAGRAM',messages:[]}}));
  await page.goto('/?section=inbox&clientId=client&conversationId=ig&channel=INSTAGRAM');
- await expect(page.getByText('Диалог из перехода не найден или недоступен',{exact:true})).toBeVisible();await expect(page.getByLabel('Канал ответа',{exact:true})).toHaveCount(0);
+ await expect(page.getByText('Диалог из перехода не найден или недоступен',{exact:true})).toBeVisible();await expect(page.getByRole('group',{name:'Канал ответа',exact:true})).toHaveCount(0);
  expect(calls.filter(call=>call.method!=='GET')).toEqual([]);
 });
 test('Unread URL restores the real filter after refresh and can be cleared',async({page})=>{

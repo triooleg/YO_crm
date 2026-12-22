@@ -8,7 +8,7 @@ const source = await readFile(new URL("../lib/inbox-message-visibility.ts", impo
 const javascript = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const module = { exports: {} };
 vm.runInNewContext(javascript, { module, exports: module.exports });
-const { inboxDraftNeedsSave, prepareInboxMessages, restoreInboxDraft } = module.exports;
+const { inboxDraftNeedsSave, instagramStandardReplyDeadline, prepareInboxMessages, restoreInboxDraft } = module.exports;
 
 test("отправленный черновик занимает место по фактическому времени отправки",()=>{
   const prepared=prepareInboxMessages([
@@ -57,4 +57,10 @@ test("clearing a saved draft is a write, but an untouched empty editor is not", 
     { id: "cleared", status: "DRAFT", channel: "WHATSAPP", content: "", createdAt: "2026-01-02T00:00:00Z" },
   ];
   assert.equal(restoreInboxDraft(messages, "WHATSAPP").content, "");
+});
+
+test("Instagram uses a 24-hour standard window when a Direct timestamp is known", () => {
+  assert.equal(instagramStandardReplyDeadline("2026-12-08T14:43:00Z"), Date.parse("2026-12-09T14:43:00Z"));
+  assert.equal(instagramStandardReplyDeadline("invalid"), undefined);
+  assert.equal(instagramStandardReplyDeadline(null), undefined);
 });

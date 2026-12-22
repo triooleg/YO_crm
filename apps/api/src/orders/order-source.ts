@@ -1,5 +1,5 @@
 import {BadRequestException,ConflictException,NotFoundException} from '@nestjs/common';
-import type {Prisma} from '@prisma/client';
+import type {ContactChannel,Prisma} from '@prisma/client';
 
 export const ORDER_SOURCES=['WEBSITE','MANUAL','INSTAGRAM','FACEBOOK','CHAT','WHATSAPP','VIBER','EMAIL','OTHER','UNKNOWN'] as const;
 export type OrderSource=typeof ORDER_SOURCES[number];
@@ -10,7 +10,27 @@ type OriginRecord={sourceSystem?:string|null;sourceAccount?:string|null;sourceLi
 export const CONFIRMED_WEBSITE_SOURCE={account:'f8bb8fb0-fcc8-4a25-b1c3-afe699b27e3d',sourceId:'12',name:'Вебсайт'} as const;
 const object=(value:unknown):Record<string,unknown>=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:{};
 
-/** Order provenance only. Never inspect client channels, payment methods or fulfilment type. */
+const manualOrderSources: Record<ContactChannel, Exclude<OrderSource, 'WEBSITE' | 'UNKNOWN'>> = {
+ WEBSITE: 'MANUAL',
+ CHATWOOT: 'CHAT',
+ INSTAGRAM: 'INSTAGRAM',
+ FACEBOOK: 'FACEBOOK',
+ WHATSAPP: 'WHATSAPP',
+ EMAIL: 'EMAIL',
+ TELEGRAM: 'OTHER',
+ REFERRAL: 'OTHER',
+ RETURNING_CUSTOMER: 'OTHER',
+ MANUAL: 'MANUAL',
+ OTHER: 'OTHER',
+};
+
+const CLIENT_SOURCE_AT_CREATION = 'CLIENT_SOURCE_AT_CREATION';
+
+export function manualOrderSourceAtCreation(clientSource: ContactChannel) {
+ return { source: manualOrderSources[clientSource], sourceBasis: CLIENT_SOURCE_AT_CREATION };
+}
+
+/** Resolve persisted order evidence, including the creation snapshot. Never read the current client source. */
 export function classifyOrderSource(order:OriginRecord):OrderSource {
  const override=order.activities?.find(event=>event.type==='ORDER_SOURCE_OVERRIDDEN');
  const overridden=object(override?.metadata).source;
@@ -37,7 +57,14 @@ export function classifyOrderSource(order:OriginRecord):OrderSource {
   if(name==='telegram')return 'OTHER';
   return 'UNKNOWN';
  }
- if(!order.sourceSystem&&!order.sourceAccount&&!order.externalId&&order.activities?.some(event=>event.type==='ORDER_CREATED'))return 'MANUAL';
+ if(!order.sourceSystem&&!order.sourceAccount&&!order.externalId){
+  const creation=order.activities?.find(event=>event.type==='ORDER_CREATED');
+  if(creation){
+   const {source,sourceBasis}=object(creation.metadata);
+   if(sourceBasis===CLIENT_SOURCE_AT_CREATION&&typeof source==='string'&&source!=='WEBSITE'&&source!=='UNKNOWN'&&ORDER_SOURCES.includes(source as OrderSource))return source as OrderSource;
+   return 'MANUAL';
+  }
+ }
  return 'UNKNOWN';
 }
 export function normalizeOrderSourceFilter(value?:string):OrderSourceFilter {

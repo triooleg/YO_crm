@@ -827,3 +827,13 @@ test('legacy normalized envelopes without authority remain unverified; no origin
   assert.equal(originalMetaHistoryTimestamp(legacy,{accountId:'receiver',customerId:'customer',nativeMessageId:'native-mid',direction:'INBOUND'}),null);
 });
 }
+
+test('Instagram Direct window evidence preserves the explicit event recipient including absence', () => {
+  const rows = normalizeMetaWebhook({ object: "instagram", entry: [{ id: "12", messaging: [
+    { sender: { id: "34" }, recipient: { id: "12" }, timestamp: 1760000000000, message: { mid: "match", text: "Matched" } },
+    { sender: { id: "34" }, recipient: { id: "99" }, timestamp: 1760000000000, message: { mid: "wrong", text: "Wrong" } },
+    { sender: { id: "34" }, timestamp: 1760000000000, message: { mid: "missing", text: "Missing" } },
+  ] }] });
+  assert.deepEqual(Array.from(rows, row => row.directReplyRecipientId), ["12", "99", null]);
+  assert.deepEqual(Array.from(rows, row => row.receiverId), ["12", "12", "12"]);
+});

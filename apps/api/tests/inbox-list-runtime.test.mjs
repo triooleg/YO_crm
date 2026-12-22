@@ -49,3 +49,38 @@ test('aggregate timestamp excludes drafts but retains them in the detail window'
  const result=await service.detail('a');
  assert.equal(result.messages.length,2);assert.equal(result.lastMessageAt.toISOString(),'2026-10-15T12:00:00.000Z');
 });
+
+test('aggregate inbox detail provides Instagram timing and profile independently of the preview', async () => {
+  const lastInboundAt = new Date('2026-12-08T14:43:00Z');
+  const db = {
+    client: { findFirst: async () => ({ id: 'buyer', instagramUsername: 'test_buyer' }) },
+    conversation: { findMany: async () => [
+      { id: 'fb', channel: 'FACEBOOK', externalId: '11:22', unreadCount: 0 },
+      { id: 'ig', channel: 'INSTAGRAM', externalId: '12:34', unreadCount: 0 },
+    ] },
+    $queryRaw: async statement => {
+      assert.deepEqual([...statement.values], ['ig', 'buyer', '12:34', '12', '34']);
+      return [{ lastInboundAt: lastInboundAt.toISOString() }];
+    },
+  };
+  const service = new CommunicationsService(db, {});
+  service.latestVisibleMessages = async () => [];
+  const result = await service.detail('buyer');
+  assert.equal(result.instagramReply.lastInboundAt.toISOString(), lastInboundAt.toISOString());
+  assert.match(result.instagramReply.profileUrl, /^https:\/\/(?:www\.)?instagram\.com\/test_buyer\/$/);
+  assert.equal(result.messages.length, 0);
+});
+
+test('Instagram timing failure leaves the Inbox draft and profile available', async () => {
+  const db = {
+    client: { findFirst: async () => ({ id: 'buyer', instagramUsername: 'test_buyer' }) },
+    conversation: { findMany: async () => [{ id: 'ig', channel: 'INSTAGRAM', externalId: '12:34', unreadCount: 0 }] },
+    $queryRaw: async () => { throw new Error('synthetic query failure'); },
+  };
+  const service = new CommunicationsService(db, {});
+  service.latestVisibleMessages = async () => [{ id: 'draft', direction: 'OUTBOUND', status: 'DRAFT' }];
+  const result = await service.detail('buyer');
+  assert.equal(result.messages[0].id, 'draft');
+  assert.equal(result.instagramReply.lastInboundAt, null);
+  assert.match(result.instagramReply.profileUrl, /instagram\.com\/test_buyer\/$/);
+});

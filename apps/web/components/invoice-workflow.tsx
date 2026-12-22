@@ -51,8 +51,8 @@ export function InvoiceWorkflow({ order, request, close, done, canConfigure = fa
       {error && <Alert color="red" role="alert">{error}{settingsLink}<Button component="a" href={`/?section=orders&orderId=${encodeURIComponent(order.id)}&tab=details`} variant="subtle" size="xs">{ui.orderDetails}</Button></Alert>}
       {loading ? <Loader size="sm" aria-label={ui.loading}/> : <div className="invoice-template-choices">{templates.filter(t => `${t.name} ${t.config.purpose || ""}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map(template => {
         const mismatch = Boolean(template.config.currency && template.config.currency !== order.currency);
-        return <UnstyledButton className="invoice-template-choice" key={template.id} disabled={busy || mismatch} onClick={() => void select(template)} aria-label={`${template.name} · ${language(template.language)} · ${template.config.currency || order.currency}`}>
-          <span className="invoice-template-symbol" aria-hidden="true">▤</span><span><strong>{template.name}</strong><small>{language(template.language)} · {template.config.currency || order.currency}{template.config.purpose ? ` · ${template.config.purpose}` : ""}</small>{mismatch && <small>{ui.currencyMismatch}</small>}</span>{template.config.isDefault && <Badge size="xs" variant="light">{ui.default}</Badge>}
+        return <UnstyledButton className="invoice-template-choice" key={template.id} disabled={busy} onClick={() => void select(template)} aria-label={`${template.name} · ${language(template.language)} · ${template.config.currency || order.currency}`}>
+          <span className="invoice-template-symbol" aria-hidden="true">▤</span><span><strong>{template.name}</strong><small>{language(template.language)} · {template.config.currency || order.currency}{template.config.purpose ? ` · ${template.config.purpose}` : ""}</small>{mismatch && <small>{ui.currencyConversion}</small>}</span>{template.config.isDefault && <Badge size="xs" variant="light">{ui.default}</Badge>}
         </UnstyledButton>;
       })}</div>}
       {!loading && !templates.length && <Text size="sm">{ui.empty}{settingsLink}</Text>}

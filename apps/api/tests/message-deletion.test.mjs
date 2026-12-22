@@ -25,6 +25,16 @@ test("message deletion API validates CRM or CLIENT mode and is CRM-role protecte
   assert.match(compact(controller), /@Post\("messages\/:messageId\/delete"\)@Roles\("OWNER","ADMIN","MANAGER"\)deleteMessage\(@Param\("messageId"\)messageId:string,@Body\(\)d:DeleteMessageDto,@Req\(\)r:Request&\{user:User\}\)\{returnthis\.c\.deleteMessage\(messageId,d,r\.user\)\}/);
 });
 
+test("draft-only deletion rejects completed sends and never takes a delivery override", () => {
+  const method = compact(service).split("asyncdeleteMessage(")[1].split("asyncmarkRead(")[0];
+  assert.match(compact(controller), /@Post\("messages\/:messageId\/discard-draft"\)@Roles\("OWNER","ADMIN","MANAGER"\)/);
+  assert.match(compact(service), /discardDraft\(messageId:string,u:User\)\{returnthis\.deleteMessage\(messageId,\{mode:"CRM"\},u,true\)/);
+  assert.match(method, /if\(draftOnly&&selected\.status!==MessageStatus\.DRAFT\)thrownewConflictException/);
+  assert.match(method, /current\.status!==selected\.status/);
+  assert.match(method, /tx\.message\.updateMany\(\{where:\{id:current\.id,status:MessageStatus\.DRAFT\},data:\{metadata\},\}\)/);
+  assert.match(method, /if\(hidden\.count!==1\)thrownewConflictException/);
+});
+
 test("soft deletion metadata is monotonic and visible-message checks hide only completed deletion", async () => {
   const { isSoftDeletedMessage, softDeleteMetadata } = await loadHelper();
   const existing = { provider: "CHATWOOT", nested: { keep: true } };
@@ -122,6 +132,10 @@ test("a rejected Meta draft is persisted as FAILED and active reservations never
   const meta = x.slice(x.indexOf('if(channel!==ContactChannel.FACEBOOK'));
   assert.match(meta, /constm=draft\?awaittx\.message\.update\(\{where:\{id:draft\.id\},data:\{status:MessageStatus\.FAILED/);
   assert.match(meta, /if\(attempt\.status==="PENDING"\|\|attempt\.status==="UNCERTAIN"\|\|!attempt\.messageId\)return\{kind:"PENDING"asconst\}/);
+  const legacyGuard = meta.indexOf("findUnique({where:{messageId:draft.id},select:{id:true}})");
+  assert.ok(meta.indexOf("if(pending)return{attempt:pending,sameRequest:false}") < legacyGuard && legacyGuard > 0);
+  assert.ok(legacyGuard < meta.indexOf("tx.messageDeliveryAttempt.create"));
+  assert.match(meta.slice(legacyGuard), /thrownewConflictException\("Черновиксвязанспрошлойпопыткойотправки/);
 });
 
 test("Chatwoot does not treat a newly linked pending draft as a completed delivery", () => {
@@ -134,6 +148,7 @@ test("draft autosave deterministically reuses the single visible draft after del
   const x = compact(service);
   const method = x.slice(x.indexOf("asyncupdateDraft"), x.indexOf("asyncsend("));
   assert.match(method, /pg_advisory_xact_lock/);
+  assert.match(method, /"message-send:"\+conversation\.id/);
   assert.match(method, /message\.findMany\(\{where:\{conversationId:conversation\.id,status:MessageStatus\.DRAFT,direction:MessageDirection\.OUTBOUND,metadata:\{path:\["composerDraftKey"\],equals:draftKey\}\},orderBy:\[\{createdAt:"desc"\},\{id:"desc"\}\]\}\)/);
   assert.match(method, /candidates\.find\(candidate=>!isSoftDeletedMessage\(candidate\.metadata\)\)\|\|null/);
   assert.match(method, /if\(candidates\.some\(candidate=>isSoftDeletedMessage\(candidate\.metadata\)\)\)thrownewConflictException\("Черновикужеудалён"\)/);

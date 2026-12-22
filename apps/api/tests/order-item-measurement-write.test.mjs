@@ -25,6 +25,7 @@ const ordersModule = { exports: {} };
 const orderRequire = specifier => {
   if (specifier === "@nestjs/common") return common;
   if (specifier === "../finance/invoice-number") return loadTargetModule("finance/invoice-number.ts");
+  if (specifier === "../finance/invoice-allocation") return loadTargetModule("finance/invoice-allocation.ts");
   if (specifier === "../clients/measurement-data") return loadTargetModule("clients/measurement-data.ts");
   if (specifier === "../prisma.service") return { PrismaService: class {} };
   if (specifier === "../finance/exchange-rates") return { appliedPaymentMinor: () => 0, buildPaymentConversion: () => ({}), ExchangeRatesService: class {}, EXCHANGE_RATE_ADVISORY_LOCK: "exchange", parseExchangeRateCache: () => ({}) };

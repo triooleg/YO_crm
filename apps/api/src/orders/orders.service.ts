@@ -1,10 +1,11 @@
+import { allocatedInvoiceTotals } from "../finance/invoice-allocation";
 import { nextOrderNumber, legacyOrderNumberAlias } from '../website-orders/website-order-number';
 import type { ClientOrderHistoryPage, ClientOrderHistoryQuery } from './order-client-history';
 import type { SalesStatisticsService } from '../overview/sales-statistics.service';
 import type { TaxesService } from "../taxes/taxes.service";
 import { createMeasurementData, inheritMeasurementDefinition } from "../clients/measurement-data";
 import { assertAssignmentMutable, assignmentOrderSelect, assertItemAssignmentMutable, assertParentBodyProductionChange } from "./order-assignment-eligibility";
-import {classifyOrderSource,loadOrderSourceMap,matchesOrderSource,persistOrderSourceOverride} from './order-source';
+import {classifyOrderSource,loadOrderSourceMap,manualOrderSourceAtCreation,matchesOrderSource,persistOrderSourceOverride} from './order-source';
 import {orderListCandidateSelect,buildOrderListPage,normalizeOrderListRead,clientHistoryOrderSelect,normalizeClientHistoryPage,normalizeOrderClientId,requireActiveOrderClient,summarizeClientOrderStatuses,presentClientHistoryOrder,presentClientHistoryCurrencyTotals,type OrderListReadQuery} from './order-list-read-model';
 import {clientHistoryFilters} from './order-client-history';
 import {canonicalWorkspaceClientId} from '../clients/clients-workspace-read';
@@ -830,8 +831,7 @@ export class OrdersService {
       if (reason.length < 2 || reason.length > 500) throw new BadRequestException("Укажите причину отмены оплаты (2–500 символов)");
       const remaining = order.payments.filter(entry => entry.id !== paymentId);
       const paidMinor = remaining.reduce((sum, entry) => sum + appliedPaymentMinor(entry, order.currency), 0);
-      for (const currency of new Set(order.invoices.map(invoice => invoice.currency))) {
-        const allocated = order.invoices.filter(invoice => invoice.currency === currency).reduce((sum, invoice) => sum + invoice.totalMinor, 0);
+      for (const [currency, allocated] of allocatedInvoiceTotals(order.invoices)) {
         if (remaining.reduce((sum, entry) => sum + appliedPaymentMinor(entry, currency), 0) < allocated) throw new ConflictException("Отмена нарушит оплату закрытых инвойсов. Сначала согласуйте финансовую корректировку");
       }
       const committed = new Set<string>(["SCHEDULED", "MATERIALS", "CUTTING", "SEWING", "DECORATION", "QUALITY_CONTROL", "READY"]);
@@ -1016,7 +1016,10 @@ export class OrdersService {
         const slot = await tx.productionSlot.create({ data: { orderId: order.id, startsAt, endsAt, capacity: 1, tentative: true, locked: false } });
         await tx.auditLog.create({ data: { actorId: actor.id, action: "CREATE", entityType: "ProductionSlot", entityId: slot.id, after: slot } });
       }
-      await tx.activity.create({ data: { clientId: dto.clientId, orderId: order.id, type: "ORDER_CREATED", summary: `Создан заказ ${number}` } });
+      await tx.activity.create({ data: {
+        clientId: dto.clientId, orderId: order.id, type: "ORDER_CREATED", summary: `Создан заказ ${number}`,
+        metadata: manualOrderSourceAtCreation(client.source),
+      } });
       await tx.auditLog.create({ data: { actorId: actor.id, action: "CREATE", entityType: "Order", entityId: order.id, after: order } });
       return order;
     });

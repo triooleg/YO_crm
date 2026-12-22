@@ -440,7 +440,7 @@ test("editing a legacy attachment draft preserves the same scoped draft and orig
   const db = {
     $executeRaw: async () => {},
     $transaction: async fn => fn(db),
-    conversation: { upsert: async () => ({ id: "scoped-email", channel: "EMAIL" }) },
+    conversation: { findUnique: async () => ({ id: "scoped-email", channel: "EMAIL" }) },
     message: {
       findMany: async () => [],
       findFirst: async ({ where }) => {

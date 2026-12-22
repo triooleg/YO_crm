@@ -6,6 +6,7 @@ const component = await readFile(new URL("../components/communications-workspace
 const locale = await readFile(new URL("../lib/i18n.ts", import.meta.url), "utf8");
 const css = await readFile(new URL("../app/communications-workspace.css", import.meta.url), "utf8");
 const inboxCss = await readFile(new URL("../app/inbox-reference.css", import.meta.url), "utf8");
+const redesignCss = await readFile(new URL("../app/inbox-redesign.css", import.meta.url), "utf8");
 const menuCss = await readFile(new URL("../app/communications-template-menu.css", import.meta.url), "utf8");
 
 test("входящие используют централизованные русские подписи и статусы", () => {
@@ -171,10 +172,10 @@ test("ошибки входящих показываются компактны�
 test("composer sends Facebook, Instagram, WhatsApp and Chatwoot conversations", () => {
   assert.match(component, /\["FACEBOOK", "INSTAGRAM", "WHATSAPP", "CHATWOOT"\]\.includes\(activeChannel\)/);
   assert.match(component, /\["FACEBOOK", "INSTAGRAM", "WHATSAPP", "CHATWOOT", "EMAIL"\]\.includes\(activeChannel\)/);
-  assert.match(component, /value=\{activeChannel\}/);
+  assert.match(component, /const selected = item\.key === activeChannel;/);
   assert.match(component, /setActiveChannel\(nextChannel\)/);
   assert.match(component, /availableChannels\.map/);
-  assert.match(component, /availableChannels\.length > 1/);
+  assert.match(component, /showReplyChannels = availableChannels\.length > 1 \|\| sendableChannels\.some/);
   assert.match(component, /active\.label/);
 });
 
@@ -265,7 +266,7 @@ test("меню исходящего сообщения открывает без
 test("удаление сообщения вызывает API и перечитывает detail и list",()=>{
   assert.match(component,/async function deleteMessage\(mode:"CRM"\|"CLIENT"\)/);
   assert.match(component,/`\/communications\/messages\/\$\{encodeURIComponent\(target\.id\)\}\/delete`/);
-  assert.match(component,/resolveDelivery:target\.status==="DRAFT"\|\|target\.status==="FAILED"/);
+  assert.match(component,/target\.status==="FAILED"\?\{resolveDelivery:true\}:\{\}/);
   assert.match(component,/fetchClientWindow\(currentClientCount\.current,currentSearch\.current,currentSocialFilters\.current,currentOrderScope\.current,currentConversationScope\.current\)/);
   assert.match(component,/conversationDetailPath\(operationClientId\)/);
   assert.match(component,/setClients\(page\.items\)/);
@@ -386,8 +387,8 @@ test("аватар Meta отображается в списке и заголо
 test("заголовок чата удерживает источник при длинном имени клиента", () => {
   assert.match(component, /className="communications-chat-header"/);
   assert.match(css, /\.communications-chat-client\{[^}]*min-width:0;flex:1 1 0;overflow:hidden/);
-  assert.match(css, /\.communications-chat-client-copy>b\{[^}]*text-overflow:ellipsis/);
-  assert.match(css, /\.communications-chat-header>span:last-child\{flex-shrink:0\}/);
+  assert.match(redesignCss, /\.communications-chat-identity > b \{[^}]*text-overflow: ellipsis/);
+  assert.match(redesignCss, /\.communications-reply-channel \{[^}]*flex: 0 0 auto/);
 });
 
 test("заголовок чата показывает только ссылку на социальную переписку", () => {
@@ -636,9 +637,10 @@ test("ошибка отправки провайдера показывает б
   assert.match(locale, /PERMISSION_REQUIRED/);
   assert.match(locale, /REPLY_WINDOW_CLOSED/);
 });
-test("переключатель канала не ломает заголовок на мобильном экране", () => {
-  assert.match(css, /communications-chat-header>label select/);
-  assert.match(css, /@media\(max-width:650px\)\{\.communications-chat-header>label/);
+test("кнопки канала в заголовке используют общий обработчик переключения", () => {
+  assert.match(component, /<ActionIcon\.Group aria-label=\{ui\.replyChannel\}>/);
+  assert.match(component, /aria-label=\{label\} aria-pressed=\{selected\} title=\{label\}/);
+  assert.match(component, /onClick=\{\(\) => void changeReplyChannel\(item\.key\)\}/);
 });
 
 test("при открытии переписки лента показывает последние сообщения", () => {
@@ -754,7 +756,7 @@ test("вставленный AI ответ сохраняет provenance до я
   assert.match(component,/lastAutosavedAiRunId\.current=content\.trim\(\)\?operationAiRunId:undefined/);
   assert.match(component,/lastAutosavedAiRunId\.current=prepared\.draftAiRunId/);
   assert.match(component,/async function changeReplyChannel[\s\S]*await flushComposerDraftBeforeNavigation\(\)[\s\S]*setActiveChannel\(nextChannel\)/);
-  assert.match(component,/onChange=\{event=>void changeReplyChannel\(event\.target\.value\)\}/);
+  assert.match(component,/onClick=\{\(\) => void changeReplyChannel\(item\.key\)\}/);
 });
 
 test("список отмечает готовую сводку, а шапка показывает все каналы клиента",()=>{
@@ -919,8 +921,8 @@ test("шапка диалога показывает страну и сохра�
   assert.match(header, /InboxCountryFlag country=\{client\.country\}/);
   assert.match(header, /className="communications-chat-account"/);
   assert.match(header, /href=\{accountUrl\}/);
-  assert.match(header, /availableChannels\.length > 1/);
-  assert.match(header, /changeReplyChannel\(event\.target\.value\)/);
+  assert.match(header, /client && showReplyChannels &&/);
+  assert.match(header, /changeReplyChannel\(item\.key\)/);
   for (const action of [/setSpamTarget/, /openSplitDialog/, /ui\.openClient/, /ui\.clientCard/]) assert.match(header, action);
   assert.match(component, /client\.country&&<p><span>\{ui\.country\}<\/span><b><InboxCountryFlag country=\{client\.country\}/);
 });

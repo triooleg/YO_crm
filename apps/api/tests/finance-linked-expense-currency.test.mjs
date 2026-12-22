@@ -35,6 +35,7 @@ function harness({ failMirror = false, linked = true } = {}) {
     if (specifier === '../prisma.service' || specifier === './finance.dto' || specifier === './production-settings' || specifier === './invoice-pdf') return {};
     if (specifier === './exchange-rates') return { appliedPaymentMinor: () => 0 };
     if (specifier === './invoice-number') return loadTargetModule('finance/invoice-number.ts');
+    if (specifier === './invoice-allocation') return loadTargetModule('finance/invoice-allocation.ts');
     return nativeRequire(specifier);
   };
   vm.runInNewContext(javascript, { module, exports: module.exports, require, Date });

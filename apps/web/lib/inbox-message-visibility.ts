@@ -45,3 +45,11 @@ export function inboxDraftNeedsSave(
   const normalizedText = nextText.trim();
   return normalizedText !== savedText || (Boolean(normalizedText) && nextAiRunId !== savedAiRunId);
 }
+
+const INSTAGRAM_STANDARD_REPLY_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export function instagramStandardReplyDeadline(lastInboundAt?: string | null) {
+  if (!lastInboundAt) return undefined;
+  const received = Date.parse(lastInboundAt);
+  return Number.isFinite(received) ? received + INSTAGRAM_STANDARD_REPLY_WINDOW_MS : undefined;
+}

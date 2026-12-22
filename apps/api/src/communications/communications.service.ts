@@ -80,7 +80,7 @@ import { channelAccountName, conversationOwnerSourceId, hasValidMovedEntityIds, 
 import { withPreferredItem } from "./preferred-page";
 import { orderInboxClientRows } from "./inbox-client-order";
 import { setInboxSpam } from "./inbox-spam";
-import { latestInboxMessageIds } from "./inbox-message-window";
+import { lastInstagramDirectMessageAt, latestInboxMessageIds } from "./inbox-message-window";
 import { guardHistoryNativeEvent } from "../history-migration/history-native-reconciliation";
 import { PrismaHistoryNativeStorage } from "../history-migration/history-native-storage";
 import { originalMetaHistoryTimestamp } from "../history-migration/history-native-event";
@@ -2075,7 +2075,11 @@ export class CommunicationsService {
     if (historyReviewed) onHistoryReview?.();
     return persisted;
   }
-  async deleteMessage(messageId: string, d: DeleteMessageDto, u: User) {
+  discardDraft(messageId: string, u: User) {
+    return this.deleteMessage(messageId, { mode: "CRM" }, u, true);
+  }
+
+  async deleteMessage(messageId: string, d: DeleteMessageDto, u: User, draftOnly = false) {
     const selected = await this.p.message.findFirst({
       where: { id: messageId, conversation: { archivedAt: null, client: { archivedAt: null } } },
       include: { conversation: { select: { id: true, clientId: true, channel: true } } },
@@ -2083,6 +2087,8 @@ export class CommunicationsService {
     if (!selected) throw new NotFoundException("Сообщение не найдено");
     if (selected.direction !== MessageDirection.OUTBOUND)
       throw new BadRequestException("Можно удалить только исходящее сообщение");
+    if (draftOnly && selected.status !== MessageStatus.DRAFT)
+      throw new ConflictException("Сообщение уже изменилось. Обновите переписку");
     const previousDeletion = selected.metadata && typeof selected.metadata === "object" && !Array.isArray(selected.metadata)
       ? selected.metadata.deletion
       : undefined;
@@ -2125,7 +2131,7 @@ export class CommunicationsService {
       if (current.status === MessageStatus.DRAFT || current.status === MessageStatus.FAILED) {
         const attempts = await tx.messageDeliveryAttempt.findMany({ where: { conversationId: current.conversationId, status: { in: ["PENDING", "UNCERTAIN"] } }, select: { id: true, status: true, messageId: true, clientRequestId: true, updatedAt: true } });
         if (attempts.length) {
-          if (!d.resolveDelivery) throw new ConflictException("Результат отправки ещё проверяется. Удалите зависший черновик с разблокировкой доставки, чтобы избежать дубликата");
+          if (!d.resolveDelivery) throw new ConflictException("Результат отправки ещё проверяется. Проверьте доставку во внешнем канале. До выяснения результата удаление черновика заблокировано");
           const uncertaintyRows = await tx.appSetting.findMany({ where: { section: { in: ["integration.email.delivery-uncertain", "integration.whatsapp.delivery-uncertain"] }, key: { in: attempts.map(attempt => attempt.id) } }, select: { section: true, key: true, value: true } });
           const uncertaintyDraftIds = new Map<string,string>(), uncertaintyAiRunIds = new Map<string,string>();
           for (const row of uncertaintyRows) {
@@ -2152,7 +2158,15 @@ export class CommunicationsService {
 
       const deletedAt = new Date();
       const metadata = softDeleteMetadata(current.metadata, { mode: d.mode, actorId: u.id, deletedAt, providerDeletedAt }) as Prisma.InputJsonValue;
-      const updated = await tx.message.update({ where: { id: current.id }, data: { metadata } });
+      if (draftOnly) {
+        const hidden = await tx.message.updateMany({
+          where: { id: current.id, status: MessageStatus.DRAFT },
+          data: { metadata },
+        });
+        if (hidden.count !== 1) throw new ConflictException("Сообщение уже изменилось. Обновите переписку");
+      } else {
+        await tx.message.update({ where: { id: current.id }, data: { metadata } });
+      }
       const latest = await tx.message.findMany({
         where: { conversationId: current.conversationId, messageType: { not: "reaction" } },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -2163,7 +2177,7 @@ export class CommunicationsService {
       await tx.conversation.update({ where: { id: current.conversationId }, data: { lastMessageAt } });
       await tx.activity.create({ data: { clientId: current.conversation.clientId, type: "MESSAGE_DELETED", summary: d.mode === "CLIENT" ? "Сообщение удалено в CRM и Chatwoot" : "Сообщение скрыто в CRM", metadata: { messageId: current.id, channel: current.conversation.channel, mode: d.mode } } });
       await tx.auditLog.create({ data: { actorId: u.id, action: "DELETE", entityType: "Message", entityId: current.id, before: { status: current.status, channel: current.conversation.channel }, after: { mode: d.mode, softDeleted: true, providerDeleted: Boolean(providerDeletedAt) } } });
-      return { id: updated.id, deleted: true, mode: d.mode, deletedAt: deletedAt.toISOString() };
+      return { id: current.id, deleted: true, mode: d.mode, deletedAt: deletedAt.toISOString() };
     });
   }
   async markRead(clientId: string, d: MarkConversationsReadDto, u: User) {
@@ -2217,13 +2231,24 @@ export class CommunicationsService {
   async detail(clientId: string, channel?: ContactChannel) {
     const client = await this.p.client.findFirst({
       where: { id: clientId, archivedAt: null },
-      select: { id: true, source: true, preferredChannel: true },
+      select: { id: true, source: true, preferredChannel: true, instagramUsername: true },
     });
     if (!client) throw new NotFoundException("Клиент не найден");
     if (!channel) {
       const conversations = await this.p.conversation.findMany({ where: { clientId, archivedAt: null } });
-      const messages = await this.latestVisibleMessages({ conversation: { clientId, archivedAt: null } });
-      return { id: null, clientId, channel: null, unreadCount: conversations.reduce((sum,x) => sum + x.unreadCount, 0), lastMessageAt: messages.reduce<Date | null>((latest, message) => {
+      const instagram = conversations.find(conversation => conversation.channel === ContactChannel.INSTAGRAM);
+      const [messages, lastInstagramInboundAt] = await Promise.all([
+        this.latestVisibleMessages({ conversation: { clientId, archivedAt: null } }),
+        instagram ? lastInstagramDirectMessageAt(this.p, instagram.id, clientId, instagram.externalId).catch(() => {
+          this.logger.warn("INSTAGRAM_REPLY_WINDOW_UNAVAILABLE");
+          return null;
+        }) : null,
+      ]);
+      const instagramReply = instagram ? {
+        lastInboundAt: lastInstagramInboundAt,
+        profileUrl: metaConversationInboxUrl(instagram.channel, instagram.externalId, { instagramClientUsername: client.instagramUsername }),
+      } : undefined;
+      return { id: null, clientId, channel: null, instagramReply, unreadCount: conversations.reduce((sum,x) => sum + x.unreadCount, 0), lastMessageAt: messages.reduce<Date | null>((latest, message) => {
         if (message.messageType === "reaction" || isSoftDeletedMessage(message.metadata) || isDeduplicatedDraft(message.metadata)) return latest;
         if (!((message.direction === MessageDirection.INBOUND && message.status === MessageStatus.RECEIVED) || (message.direction === MessageDirection.OUTBOUND && message.status === MessageStatus.SENT))) return latest;
         const at = message.direction === MessageDirection.INBOUND ? message.receivedAt ?? message.createdAt : message.sentAt ?? message.createdAt;
@@ -2551,7 +2576,9 @@ export class CommunicationsService {
     if(!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(draftKey))throw new BadRequestException("Некорректный идентификатор черновика");
     return this.p.$transaction(async tx=>{
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${"composer-draft:"+clientId+":"+draftKey},0))`;
-      const conversation=await tx.conversation.upsert({where:{clientId_channel:{clientId,channel:d.channel}},create:{clientId,channel:d.channel},update:{}});
+      const where={clientId_channel:{clientId,channel:d.channel}};
+      const conversation=await tx.conversation.findUnique({where})??await tx.conversation.upsert({where,create:{clientId,channel:d.channel},update:{}});
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${"message-send:"+conversation.id},0))`;
       const candidates=await tx.message.findMany({where:{conversationId:conversation.id,status:MessageStatus.DRAFT,direction:MessageDirection.OUTBOUND,metadata:{path:["composerDraftKey"],equals:draftKey}},orderBy:[{createdAt:"desc"},{id:"desc"}]});
       if(candidates.some(candidate=>isSoftDeletedMessage(candidate.metadata)))throw new ConflictException("Черновик уже удалён");
       let existing = candidates.find(candidate => !isSoftDeletedMessage(candidate.metadata)) || null;
@@ -3028,6 +3055,8 @@ export class CommunicationsService {
             }
             const pending = await tx.messageDeliveryAttempt.findFirst({ where: { conversationId: conversation.id, status: { in: ["PENDING", "UNCERTAIN"] } } });
             if (pending) return { attempt: pending, sameRequest: false };
+            if (draft && await tx.messageDeliveryAttempt.findUnique({ where: { messageId: draft.id }, select: { id: true } }))
+              throw new ConflictException("Черновик связан с прошлой попыткой отправки. Скопируйте текст, удалите старый черновик и вставьте текст в новый");
             await this.requireScopedAiFeedback(tx, replayScope(conversation.id));
             await tx.messageDeliveryAttempt.create({ data: { clientRequestId: d.clientRequestId!, clientId, conversationId: conversation.id, status: "PENDING", messageId: draft?.id } });
             if (attachment) {

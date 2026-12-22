@@ -20,7 +20,9 @@ type Summary = ReturnType<typeof buildFinanceReport> & { fiscal: FiscalReport; r
 type ReportView=Omit<Summary,'table'>&{table:Awaited<ReturnType<typeof readFinanceCacheRows>>;projection?:'summary'};
 type Query = ReturnType<typeof normalizeFinanceQuery>;
 type ReadSources = (tx: Prisma.TransactionClient, query: Query, from: Date, end: Date,purpose?:'full'|'cash'|'fiscal') => Promise<Sources>;
-const CALCULATION_VERSION = 'finance-projection-v1';
+// These projections persist classified order sources. Keep their cache keys
+// separate from releases that do not read the order's creation snapshot.
+const CALCULATION_VERSION = 'finance-projection-v2';
 const TAX_POLICY_VERSION = 'fop-ledger-projection-v2';
 class FinanceCacheBypass extends Error {}
 const cacheRows=(rows:Record<string,unknown>[])=>rows.map(row=>{
@@ -64,7 +66,7 @@ export class FinancePersistentReport {
         for(const month of months){
           const monthQuery={...canonical,month};
           const request:FinancePeriodRequest={period:month,scope:`cash-month:${query.currency}`,dependencies:['epoch','settings',`month:${month}`],
-            calculationVersion:'cash-period-v1',taxPolicyVersion:'not-applicable',fxVersion:cashFx};
+            calculationVersion:'cash-period-v2',taxPolicyVersion:'not-applicable',fxVersion:cashFx};
           type Cash=NonNullable<FinanceReportSources['cashPeriods']>[string]&{requiresCurrentFx:boolean};
           const probe=await this.cache.peekIn<Cash>(tx,request);
           let payload=probe.result?.payload;
@@ -103,7 +105,7 @@ export class FinancePersistentReport {
               let computed:Awaited<ReturnType<typeof calculate>>|undefined;
               const saved=await readRetryableFinanceSnapshot(this.cache,{period:month,scope:`fiscal-period:${query.currency}:${month===query.month?'current':'trend'}:${version.clock}:${version.signature}`,
                 dependencies:version.dependencies,expectedSourceRevision:version.revision,
-                calculationVersion:'fiscal-period-v1',taxPolicyVersion:TAX_POLICY_VERSION,fxVersion:version.signature},
+                calculationVersion:'fiscal-period-v2',taxPolicyVersion:TAX_POLICY_VERSION,fxVersion:version.signature},
                 async periodTx=>{
                   const source=await this.readSources(periodTx,{...canonical,month},financePeriod(month),financePeriod(month,1),'fiscal');
                   return {payments:source.data.payments,expenses:source.data.expenses,deferredSnapshots:source.deferredSnapshots};

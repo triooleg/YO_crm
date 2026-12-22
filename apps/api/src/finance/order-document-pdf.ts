@@ -4,7 +4,7 @@ import { inflateSync } from "node:zlib";
 import PDFDocument from "pdfkit";
 import { invoiceTypographySections, normalizeDocumentLanguage, normalizeTemplateConfig, orderDocumentFieldDefinitions, type DocumentLanguage, type DocumentTypography, type InvoiceTypographySection } from "./order-document-model";
 
-type Snapshot = { discountIncludedInItems?: boolean; version?: number; orderNumber?: string; currency?: string; fieldKeys?: string[]; values?: Record<string, unknown>; items?: Array<{ description?: unknown; quantity?: unknown; amountMinor?: unknown; sku?: unknown; properties?: unknown }>; payments?: Array<{ amountMinor?: unknown; currency?: unknown; receivedAt?: unknown; method?: unknown; reference?: unknown }> };
+type Snapshot = { currencyConversion?: { from?: string; originalBalanceMinor?: number }; discountIncludedInItems?: boolean; version?: number; orderNumber?: string; currency?: string; fieldKeys?: string[]; values?: Record<string, unknown>; items?: Array<{ description?: unknown; quantity?: unknown; amountMinor?: unknown; sku?: unknown; properties?: unknown }>; payments?: Array<{ amountMinor?: unknown; currency?: unknown; receivedAt?: unknown; method?: unknown; reference?: unknown }> };
 export type DocumentSource = { title: string; language: string; templateSnapshot: unknown; dataSnapshot: unknown; number?: string; issueDate?: Date; dueDate?: Date | null; notes?: string | null; seller?: unknown; customer?: unknown; items?: unknown; totalMinor?: number; currency?: string; logoDataUri?: string };
 
 // Accept only the small, non-interlaced RGB/RGBA PNG snapshot emitted by the
@@ -67,8 +67,12 @@ export function orderDocumentPdfStrings(source: DocumentSource) {
     const definition = definitions.get(key); if (!definition || key.startsWith("table.")) return [];
     const raw = values[key], valueRecord = record(raw), value = definition.kind === "money" ? money(valueRecord.minor, safe(valueRecord.currency, 3)) : definition.kind === "date" ? date(raw) : safe(raw, 2000);
     const discountIncluded:Record<DocumentLanguage,string>={ru:"Скидка включена в стоимость позиций",uk:"Знижку враховано у вартості позицій",en:"Discount included in item prices",fr:"Remise incluse dans le prix des articles"};
+    const originalBalance = snapshot.currencyConversion?.originalBalanceMinor;
+    const displayValue = key === "finance.balance" && valueRecord.minor === 0 && originalBalance
+      ? `${value} (${money(originalBalance, snapshot.currencyConversion?.from)})`
+      : value;
     const fieldLabel=key==="finance.discount"&&snapshot.discountIncludedInItems?template.labels.discountIncluded??discountIncluded[language]:definition.label[language];
-    return value ? [{ key, label: fieldLabel, value }] : [];
+    return value ? [{ key, label: fieldLabel, value: displayValue }] : [];
   });
   const items = Array.isArray(snapshot.items) ? snapshot.items.map(item => ({ description: safe(item.description, 500), quantity: Math.max(1, integer(item.quantity)), amountMinor: integer(item.amountMinor), sku: safe(item.sku, 100), properties: Array.isArray(item.properties) ? item.properties.map(value => safe(value, 200)).filter(Boolean).slice(0, 20) : [] })) : [];
   const payments = Array.isArray(snapshot.payments) ? snapshot.payments.map(item => ({ amount: money(item.amountMinor, safe(item.currency, 3)), receivedAt: date(item.receivedAt), method: safe(item.method, 100), reference: safe(item.reference, 200) })) : [];

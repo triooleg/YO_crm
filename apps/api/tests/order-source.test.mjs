@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {loadTargetModule} from './overview-target-loader.mjs';
-const {classifyOrderSource,matchesOrderSource,normalizeOrderSourceFilter,CONFIRMED_WEBSITE_SOURCE,countOrderSources}=loadTargetModule('orders/order-source.ts');
+const {classifyOrderSource,manualOrderSourceAtCreation,matchesOrderSource,normalizeOrderSourceFilter,CONFIRMED_WEBSITE_SOURCE,countOrderSources}=loadTargetModule('orders/order-source.ts');
 const imported=(name,extra={})=>({sourceSystem:'KEYCRM',sourceAccount:'account',externalId:'42',activities:[{type:'KEYCRM_ORDER_IMPORTED',createdAt:new Date('2026-09-01'),metadata:{keycrmOrderId:'42',sourceName:name}}],...extra});
 
 test('every requested origin has a separate proven category while manual and unknown stay independent',()=>{
@@ -40,6 +40,26 @@ test('source filters distinguish other known origin from all nonwebsite and reje
  assert.equal(matchesOrderSource('UNKNOWN','NON_WEBSITE'),true);assert.equal(matchesOrderSource('WEBSITE','NON_WEBSITE'),false);
  assert.equal(matchesOrderSource('UNKNOWN','OTHER'),false);assert.equal(matchesOrderSource('WEBSITE',''),true);
  assert.equal(normalizeOrderSourceFilter(undefined),'');assert.throws(()=>normalizeOrderSourceFilter('KEYCRM'));
+});
+
+test('a recorded manual-order source preserves acquisition without replacing explicit or provider evidence', () => {
+ const creation = {type:'ORDER_CREATED',metadata:{source:'WHATSAPP',sourceBasis:'CLIENT_SOURCE_AT_CREATION'}};
+ assert.equal(classifyOrderSource({activities:[creation],client:{source:'EMAIL'}}),'WHATSAPP');
+ assert.equal(classifyOrderSource({activities:[creation,{type:'ORDER_SOURCE_OVERRIDDEN',metadata:{source:'FACEBOOK'}}]}),'FACEBOOK');
+ assert.equal(classifyOrderSource({
+  sourceSystem:'YOLEOTARD_WEBSITE',sourceAccount:'account',sourceLinkMode:'IMPORTED',externalId:'42',
+  externalData:{contractVersion:1},activities:[creation],
+ }),'WEBSITE');
+ assert.equal(classifyOrderSource(imported('Instagram')),'INSTAGRAM');
+ assert.equal(classifyOrderSource({activities:[{...creation,metadata:{...creation.metadata,source:'WEBSITE'}}]}),'MANUAL');
+ assert.equal(classifyOrderSource({activities:[{...creation,metadata:{source:'WHATSAPP'}}]}),'MANUAL');
+});
+
+test('manual orders normalize client channels without counting website clients as Checkout sales', () => {
+ for(const [channel,expected] of [['WEBSITE','MANUAL'],['CHATWOOT','CHAT'],['REFERRAL','OTHER'],['RETURNING_CUSTOMER','OTHER']]){
+  const order={activities:[{type:'ORDER_CREATED',metadata:manualOrderSourceAtCreation(channel)}]};
+  assert.equal(classifyOrderSource(order),expected,channel);
+ }
 });
 
 test('conflicting provenance and matched preexisting records remain unknown, not retroactive website sales',()=>{

@@ -135,7 +135,7 @@ export class SalesStatisticsService {
       period: query.to.slice(0, 7),
       scope: `sales-statistics:${financial ? 'financial' : 'counts'}:${digest(query)}`,
       dependencies: CACHE_DEPENDENCIES,
-      calculationVersion: 'sales-statistics-v1', taxPolicyVersion: 'not-applicable', fxVersion: 'sales-event-date-v1',
+      calculationVersion: 'sales-statistics-v2', taxPolicyVersion: 'not-applicable', fxVersion: 'sales-event-date-v1',
     }, tx => this.readIn(tx, now), async snapshot => {
       this.assertGeneration(revision);
       calculated = await this.prepare(snapshot, query, financial, now);

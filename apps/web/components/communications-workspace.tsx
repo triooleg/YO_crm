@@ -10,9 +10,9 @@ import { orderSettlement } from "../lib/order-settlement.mjs";
 import { orderCostumeQuantity } from "../lib/order-composition-view";
 import { orderMeasurementState } from "../lib/order-measurement-state";
 import { dataEvidenceUi } from "../lib/i18n";
-import type { ClipboardEvent, FormEvent, KeyboardEvent, MouseEvent, PointerEvent } from "react";
+import type { ClipboardEvent, FormEvent, KeyboardEvent, MouseEvent, PointerEvent, ReactNode } from "react";
 import { Fragment, useEffect, useRef, useState } from "react";
-import { Alert, Box, Button, Group, Menu, Modal, NativeSelect, Switch, Text, UnstyledButton } from "@mantine/core";
+import { ActionIcon, Alert, Box, Button, Group, Menu, Modal, NativeSelect, Switch, Text, UnstyledButton } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { clientWorkspaceUi, communicationsUi as ui, labels, ordersUi, ordersDashboardUi, overviewTargetUi, productionUi } from "../lib/i18n";
 import {
@@ -28,7 +28,7 @@ import { OrderPanel } from "./order-panel";
 import { TaskDialog } from "./tasks-workspace";
 import { latestSuccessfulMessage, prepareAttachmentAttempt, settleAttachmentAttempt, shouldResetAttachmentForClient, type PendingAttachmentSend } from "../lib/attachment-send-state";
 import { shouldOfferInboundTranslation } from "../lib/message-language";
-import { inboxDraftNeedsSave, inboxMessageTimestamp, prepareInboxMessages, restoreInboxDraft } from "../lib/inbox-message-visibility";
+import { inboxDraftNeedsSave, inboxMessageTimestamp, instagramStandardReplyDeadline, prepareInboxMessages, restoreInboxDraft } from "../lib/inbox-message-visibility";
 import { CrmSearchField } from "./crm/search-field";
 import { CrmMenu } from "./crm/menu";
 import { CrmActionIcon, CrmButton, CrmNativeSelect } from "./crm/settings-controls";
@@ -130,6 +130,7 @@ type CommunicationsWorkspaceProps = { searchQuery?:string; onSearchChange?:(valu
 type ScopeCounts = { allChannels?:number; normalAll?:number; all:number; unread:number; waiting:number; spam?:number };
 type ClientPage = { items: Client[]; preferredItem?: Client; total: number; hasMore: boolean; scopeCounts:ScopeCounts; channelCounts:Partial<Record<SocialChannel,number>> };
 type ClientWindow = ClientPage & {nextOffset:number};
+type InstagramReplyContext = { lastInboundAt: string | null; profileUrl?: string };
 type Message = {
   id: string;
   externalId?: string;
@@ -187,6 +188,23 @@ function sourceBadge(key: string) {
     label: ui.sources[key as keyof typeof ui.sources] || ui.sources.MANUAL,
   };
 }
+const replyChannelIcons: Record<SocialChannel, ReactNode> = {
+  FACEBOOK: <path fill="currentColor" stroke="none" d="M14 8h3V4.3c-.5-.1-2-.3-3.8-.3C9.7 4 7.3 6.1 7.3 10v2H4v4h3.3v8h4V16h3.3l.5-4h-3.8v-1.6C11.3 8.8 11.7 8 14 8Z" />,
+  INSTAGRAM: <><rect x="4" y="4" width="16" height="16" rx="5" /><circle cx="12" cy="12" r="4" /><circle cx="17" cy="7" r="1" fill="currentColor" stroke="none" /></>,
+  WHATSAPP: <><path d="M20 11.7a8 8 0 0 1-11.8 7L4 20l1.3-4A8 8 0 1 1 20 11.7Z" /><path fill="currentColor" stroke="none" d="M9 8c.5 3 2 4.5 5 5l1-1 2 1.5c-1 2-3 2-5.5.7A8 8 0 0 1 7.8 10C7.5 8.5 8 7.5 9 8Z" /></>,
+  CHATWOOT: <path d="M4 5h16v11H9l-5 4Z" strokeLinejoin="round" />,
+  EMAIL: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m4 7 8 6 8-6" /></>,
+};
+
+function ReplyChannelIcon({ channel, fallback }: { channel: string; fallback?: string }) {
+  const shape = Object.hasOwn(replyChannelIcons, channel) ? replyChannelIcons[channel as SocialChannel] : undefined;
+  return (
+    <span className={`communications-source-icon source-${channel.toLowerCase()}`} aria-hidden="true">
+      {shape ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">{shape}</svg> : fallback}
+    </span>
+  );
+}
+
 function sendFailureText(reason: string | undefined, messageChannel: string) {
   const reasons = ui.sendFailureReasons as Record<string, string>;
   const provider = messageChannel === "INSTAGRAM" ? "Instagram" : messageChannel === "WHATSAPP" ? "WhatsApp" : messageChannel === "CHATWOOT" ? "Chatwoot" : messageChannel === "EMAIL" ? "Gmail" : "Facebook";
@@ -285,6 +303,7 @@ export function CommunicationsWorkspace({onNavigate:navigate,onRegisterBeforeLea
     [client, setClient] = useState<Client>(),
     [activeChannel,setActiveChannel]=useState("MANUAL"),
     [messages, setMessages] = useState<Message[]>([]),
+    [instagramReply, setInstagramReply] = useState<(InstagramReplyContext & { clientId: string })>(),
     [newMessageCount,setNewMessageCount]=useState(0),
     [templates, setTemplates] = useState<Template[]>([]),
     [templatesOpen, setTemplatesOpen] = useState(false),
@@ -463,6 +482,21 @@ export function CommunicationsWorkspace({onNavigate:navigate,onRegisterBeforeLea
   currentInvoiceScope.current = invoiceScope;
   currentInvoiceBusy.current = busy;
   const accountUrl = activeChannel === "EMAIL" ? gmailConversationUrl(messages) : connectedAccountUrl(client, activeChannel);
+  const [replyWindowTick, refreshReplyWindow] = useState(0);
+  const activeInstagramReply = activeChannel === "INSTAGRAM" && !messagesLoading && instagramReply?.clientId === client?.id
+    ? instagramReply
+    : undefined;
+  const instagramReplyDeadline = instagramStandardReplyDeadline(activeInstagramReply?.lastInboundAt);
+  const instagramProfileUrl = activeInstagramReply?.profileUrl || (activeChannel === "INSTAGRAM" ? accountUrl : "");
+  const instagramReplyExpired = instagramReplyDeadline !== undefined && instagramReplyDeadline <= Date.now();
+
+  useEffect(() => {
+    if (instagramReplyDeadline === undefined) return;
+    const remaining = instagramReplyDeadline - Date.now();
+    if (remaining <= 0) return;
+    const timeout = window.setTimeout(() => refreshReplyWindow(value => value + 1), Math.min(remaining, 2_147_483_647));
+    return () => window.clearTimeout(timeout);
+  }, [instagramReplyDeadline, replyWindowTick]);
   function updateMessagesScrollIntent(){const viewport=messagesViewport.current;if(!viewport)return;stickToBottom.current=viewport.scrollHeight-viewport.scrollTop-viewport.clientHeight<=48;if(stickToBottom.current)setNewMessageCount(0)}
   function insertEmoji(emoji:string){if(pendingSend.current.pendingBundle||currentInvoiceBusy.current)return;const editor=composerTextarea.current,start=editor?.selectionStart??text.length,end=editor?.selectionEnd??start;invalidateAiOperation();setText(text.slice(0,start)+emoji+text.slice(end));setEmojiOpen(false);requestAnimationFrame(()=>{composerTextarea.current?.focus();composerTextarea.current?.setSelectionRange(start+emoji.length,start+emoji.length)})}
   function handleComposerKeyDown(event:KeyboardEvent<HTMLTextAreaElement>){
@@ -646,11 +680,11 @@ export function CommunicationsWorkspace({onNavigate:navigate,onRegisterBeforeLea
     const conversation=client.conversations.find(item=>item.channel===activeChannel);
     void navigateFromInbox("clients",createInboxClientContext(window.location.search,client.id,conversation?.id,conversation?.channel,client.displayName));
   }
-  async function changeReplyChannel(nextChannel:string) {
+  async function changeReplyChannel(nextChannel:string, focusComposer = false) {
     const operationClientId = selectedClientId.current;
     const operationEpoch = composeEpoch.current;
     const previousChannel = currentActiveChannel.current;
-    if (!operationClientId || nextChannel === previousChannel || currentInvoiceBusy.current || replyChannelSwitchPending.current) return;
+    if (!operationClientId || nextChannel === previousChannel || deleteBusy || currentInvoiceBusy.current || replyChannelSwitchPending.current) return;
 
     replyChannelSwitchPending.current = true;
     setChangingReplyChannel(true);
@@ -659,6 +693,7 @@ export function CommunicationsWorkspace({onNavigate:navigate,onRegisterBeforeLea
       if (selectedClientId.current !== operationClientId || composeEpoch.current !== operationEpoch || currentActiveChannel.current !== previousChannel) return;
       if (!saved) {
         setError(ui.draftAutosaveFailed);
+        if (focusComposer) composerTextarea.current?.focus();
         return;
       }
       if (currentAttachment.current && (pendingSend.current.requestId ||
@@ -677,6 +712,7 @@ export function CommunicationsWorkspace({onNavigate:navigate,onRegisterBeforeLea
       currentComposerText.current = prepared.content;
       currentComposerAiRunId.current = prepared.draftAiRunId;
       setText(prepared.content);setComposerAiRunId(prepared.draftAiRunId);setDraftStatus(prepared.draft?"SAVED":"IDLE");setActiveChannel(nextChannel);
+      if (focusComposer) composerTextarea.current?.focus();
       setConversationSummaries([]);setSummaryProgress(undefined);setSummaryFirstMessageDate("");setSummaryDate("");setSummaryCalendarOpen(false);setSummaryLoading(false);setSummaryGenerating(false);
       setEmailReplyTarget(undefined);setSocialReplyTarget(undefined);setEmojiOpen(false);
     } finally {
@@ -939,6 +975,7 @@ export function CommunicationsWorkspace({onNavigate:navigate,onRegisterBeforeLea
       replaceAttachments([]);
     }
     selectedClientId.current = c.id;
+    setInstagramReply(undefined);
     volatileDrafts.current.clear();
     clientDetailRequest.current++;
     orderRequestVersion.current++;
@@ -985,6 +1022,7 @@ export function CommunicationsWorkspace({onNavigate:navigate,onRegisterBeforeLea
         const nextMessages: Message[]=x.messages||[],prepared=prepareInboxMessages(nextMessages,openingChannel);
         if(openingChannel==="EMAIL"&&prepared.draft?.metadata?.composerEmail)composerEmail.current=prepared.draft.metadata.composerEmail;
         setMessages(nextMessages);
+        setInstagramReply(x.instagramReply ? { ...x.instagramReply, clientId: c.id } : undefined);
         const requestedDraft=takeParentMeasurementDraft(c.id,prepared.draft?.content||"");setText(requestedDraft.text);setComposerAiRunId(requestedDraft.applied?undefined:prepared.draftAiRunId);composerDraftId.current=prepared.draft?.id;composerDraftKey.current=prepared.draftKey;lastAutosavedText.current=prepared.draft?.content||"";lastAutosavedAiRunId.current=prepared.draftAiRunId;setDraftStatus(prepared.draft?"SAVED":"IDLE");
         const firstForChannel=nextMessages.find((message:Message)=>message.channel===openingChannel)||nextMessages[0];
         const initialDate=localDateKey(firstForChannel?.createdAt||new Date());
@@ -1096,6 +1134,7 @@ export function CommunicationsWorkspace({onNavigate:navigate,onRegisterBeforeLea
           if(newMessages&&!stickToBottom.current)setNewMessageCount(current=>current+newMessages);
           else if(stickToBottom.current)autoScrollPending.current=true;
           setMessages(nextMessages);
+          setInstagramReply(detail.instagramReply ? { ...detail.instagramReply, clientId: selected.id } : undefined);
         }
       }
     } catch {
@@ -1171,10 +1210,10 @@ export function CommunicationsWorkspace({onNavigate:navigate,onRegisterBeforeLea
   useEffect(()=>{
     const content=text.trim();
     if(autosaveTimer.current){clearTimeout(autosaveTimer.current);autosaveTimer.current=undefined}
-    if(!client||busy||splitBusy||(!draftSavePromise.current&&!inboxDraftNeedsSave(lastAutosavedText.current,lastAutosavedAiRunId.current,content,composerAiRunId))){if(!content&&!draftSavePromise.current)setDraftStatus("IDLE");return}
+    if(!client||busy||splitBusy||(deleteTarget?.id && deleteTarget.id===composerDraftId.current)||(!draftSavePromise.current&&!inboxDraftNeedsSave(lastAutosavedText.current,lastAutosavedAiRunId.current,content,composerAiRunId))){if(!content&&!draftSavePromise.current)setDraftStatus("IDLE");return}
     autosaveTimer.current=setTimeout(()=>{autosaveTimer.current=undefined;const previous=draftSavePromise.current,promise=(async()=>{if(previous)await previous;return autosaveDraft(content,composerAiRunId)})();draftSavePromise.current=promise;void promise.finally(()=>{if(draftSavePromise.current===promise)draftSavePromise.current=null})},900);
     return()=>{if(autosaveTimer.current){clearTimeout(autosaveTimer.current);autosaveTimer.current=undefined}};
-  },[text,client?.id,activeChannel,busy,splitBusy,composerAiRunId]);
+  },[text,client?.id,activeChannel,busy,splitBusy,composerAiRunId,deleteTarget?.id]);
   const visibleClients=clients;
   useEffect(()=>{
     const root=clientListViewport.current,target=clientListSentinel.current;
@@ -1258,7 +1297,7 @@ export function CommunicationsWorkspace({onNavigate:navigate,onRegisterBeforeLea
   }
   async function save(action: "DRAFT" | "SEND",contentOverride?:string) {
     const messageText=(contentOverride??text).trim();
-    if (!client || currentInvoiceBusy.current || replyChannelSwitchPending.current || invoiceAttachmentBlocked || (!messageText && !attachment)) return false;
+    if (!client || deleteBusy || deleteTarget?.status === "DRAFT" || currentInvoiceBusy.current || replyChannelSwitchPending.current || invoiceAttachmentBlocked || (!messageText && !attachment)) return false;
     const expectedEmail = composerEmail.current;
     if (action === "SEND" && activeChannel === "EMAIL" && (expectedEmail ?? null) !== (client.inboxEmail ?? null)) {
       setError(await flushComposerDraftBeforeNavigation() ? ui.emailRecipientChanged : ui.draftAutosaveFailed);
@@ -1539,15 +1578,36 @@ export function CommunicationsWorkspace({onNavigate:navigate,onRegisterBeforeLea
     if(mode==="CLIENT"&&!(target.channel==="CHATWOOT"&&target.status==="SENT"&&Boolean(target.externalId)))return;
     setDeleteBusy(true);setError("");
     try{
-      await api(`/communications/messages/${encodeURIComponent(target.id)}/delete`,{method:"POST",body:JSON.stringify({mode,resolveDelivery:target.status==="DRAFT"||target.status==="FAILED"})});
-      if(target.id===composerDraftId.current){draftSequence.current++;draftSavePromise.current=null;composerDraftId.current=undefined;composerDraftKey.current=undefined;lastAutosavedText.current="";lastAutosavedAiRunId.current=undefined;setDraftStatus("IDLE");setText("");setComposerAiRunId(undefined)}
+      if(target.status==="DRAFT"&&target.id===composerDraftId.current){
+        if(autosaveTimer.current){clearTimeout(autosaveTimer.current);autosaveTimer.current=undefined}
+        await draftSavePromise.current;
+        if(selectedClientId.current!==operationClientId||composeEpoch.current!==operationEpoch)return;
+        if(target.id!==composerDraftId.current)throw new Error(ui.deleteMessageError);
+      }
+      if(target.status==="DRAFT"){
+        await api(`/communications/messages/${encodeURIComponent(target.id)}/discard-draft`,{method:"POST",body:"{}"});
+      }else{
+        await api(`/communications/messages/${encodeURIComponent(target.id)}/delete`,{method:"POST",body:JSON.stringify({mode,...(target.status==="FAILED"?{resolveDelivery:true}:{})})});
+      }
+      if(selectedClientId.current!==operationClientId||composeEpoch.current!==operationEpoch)return;
+      if(target.id===composerDraftId.current){
+        draftSequence.current++;draftSavePromise.current=null;composerDraftId.current=undefined;composerDraftKey.current=undefined;
+        lastAutosavedText.current="";lastAutosavedAiRunId.current=undefined;currentComposerText.current="";currentComposerAiRunId.current=undefined;
+        volatileDrafts.current.delete(activeChannel);pendingSend.current={};
+        setDraftStatus("IDLE");setText("");setComposerAiRunId(undefined);
+        refreshRequestSequence.current++;detailVersion.current++;
+        setMessages(current=>current.filter(message=>message.id!==target.id));
+        setDeleteTarget(undefined);
+        requestAnimationFrame(()=>composerTextarea.current?.focus());
+        return;
+      }
       setSelectedMessageIds(current=>current.filter(id=>id!==target.id));
       if(targetWasSelected||aiReply?.messageIds.includes(target.id)){invalidateAiOperation();setAiReply(null);setAiDraftText("")}
       const listVersion=listRequestSequence.current,listRevision=clientListRevision.current,listScope=clientScopeKey();
       const [page,detail]=await Promise.all([
         fetchClientWindow(currentClientCount.current,currentSearch.current,currentSocialFilters.current,currentOrderScope.current,currentConversationScope.current),
         api(conversationDetailPath(operationClientId)),
-      ]) as [ClientWindow,{messages?:Message[]}];
+      ]) as [ClientWindow,{messages?:Message[];instagramReply?:InstagramReplyContext}];
       if(selectedClientId.current!==operationClientId||composeEpoch.current!==operationEpoch)return;
       if(listVersion===listRequestSequence.current&&listRevision===clientListRevision.current&&listScope===clientScopeKey()){
         refreshRequestSequence.current++;listRequestSequence.current++;
@@ -1555,6 +1615,7 @@ export function CommunicationsWorkspace({onNavigate:navigate,onRegisterBeforeLea
       }
       const updatedClient=page.items.find(item=>item.id===operationClientId);if(updatedClient)setClient(updatedClient);
       setMessages(detail.messages||[]);
+      setInstagramReply(detail.instagramReply ? { ...detail.instagramReply, clientId: operationClientId } : undefined);
       setDeleteTarget(undefined);requestAnimationFrame(()=>deleteTrigger.current?.focus());
     }catch(reason){
       if(selectedClientId.current===operationClientId&&composeEpoch.current===operationEpoch)setError((reason as Error).message||ui.deleteMessageError);
@@ -1645,6 +1706,14 @@ export function CommunicationsWorkspace({onNavigate:navigate,onRegisterBeforeLea
   const linkedChannels = client ? clientBadges(client) : [],
     emailAddress = client?.inboxEmail,
     availableChannels = emailAddress && !linkedChannels.some(item=>item.key==="EMAIL") ? [...linkedChannels,{...sourceBadge("EMAIL"),key:"EMAIL",accountName:emailAddress}] : linkedChannels,
+    composerDraft = messages.find(message=>message.id===composerDraftId.current&&message.channel===activeChannel&&message.status==="DRAFT"),
+    showReplyChannels = availableChannels.length > 1 || sendableChannels.some(key =>
+      key === availableChannels[0]?.key && (
+        (key === "EMAIL" && Boolean(emailAddress)) ||
+        client?.linkedChannels?.includes(key) ||
+        client?.conversations.some(conversation => conversation.channel === key)
+      ),
+    ),
     active = availableChannels.find(item=>item.key===activeChannel)||{...sourceBadge(activeChannel),accountName:undefined as string|undefined},
     activeOrders=client?.orders||[],
     orderCards=clientOrderCards?.clientId===client?.id?clientOrderCards?.cards:undefined,
@@ -1802,14 +1871,32 @@ export function CommunicationsWorkspace({onNavigate:navigate,onRegisterBeforeLea
             <span className="communications-chat-client" ref={clientIdentityRef} tabIndex={-1}>
               {client && <ClientAvatar className="communications-avatar" displayName={client.displayName} avatarUrl={client?.avatarUrl} />}
               <span className="communications-chat-client-copy">
-                <b>{client?.displayName || ui.selectClient}</b>
-                {client?.country&&<small className="communications-header-country"><InboxCountryFlag country={client.country}/> {client.country}</small>}
-                {client&&<small className="communications-mobile-active-channel">{active.label}</small>}
-                {client&&<span className="communications-chat-badges">{linkedChannels.map(item=>{const channelText=`${item.label}${item.accountName?` / ${item.accountName}`:""}`;return <span className="is-channel" aria-label={channelText} title={channelText} key={item.key}><i aria-hidden="true">{item.icon}</i><b>{item.label}</b>{item.accountName&&<small> / {item.accountName}</small>}</span>})}{clientStatus&&<span className="communications-client-status" data-status={client.status}>{clientStatus}</span>}{activeOrders.length>0&&<span className="success">{activeOrders.length} {ui.activeOrdersShort}</span>}{client.waitingForReply&&<span className="waiting-reply">{ui.waitingReply}</span>}{client.hasSummary&&<span className="success">{ui.contextSummary}</span>}</span>}
+                <span className="communications-chat-identity">
+                  <b>{client?.displayName || ui.selectClient}</b>
+                  {client?.country&&<small className="communications-header-country"><InboxCountryFlag country={client.country}/> {client.country}</small>}
+                  {client&&<small className="communications-mobile-active-channel">{active.label}</small>}
+                </span>
+                {client&&<span className="communications-chat-badges">{(!showReplyChannels || availableChannels.length > 1) && linkedChannels.map(item=>{const channelText=`${item.label}${item.accountName?` / ${item.accountName}`:""}`;return <span className="is-channel" aria-label={channelText} title={channelText} key={item.key}><i aria-hidden="true">{item.icon}</i><b>{item.label}</b>{item.accountName&&<small> / {item.accountName}</small>}</span>})}{clientStatus&&<span className="communications-client-status" data-status={client.status}>{clientStatus}</span>}{activeOrders.length>0&&<span className="success">{activeOrders.length} {ui.activeOrdersShort}</span>}{client.waitingForReply&&<span className="waiting-reply">{ui.waitingReply}</span>}{client.hasSummary&&<span className="success">{ui.contextSummary}</span>}</span>}
               </span>
             </span>
-            {client && availableChannels.length > 1 && (
-              <CrmNativeSelect label={ui.replyChannel} className="communications-reply-channel" title={[active.label,active.accountName].filter(Boolean).join(" / ")} value={activeChannel} disabled={busy || changingReplyChannel} onChange={event=>void changeReplyChannel(event.target.value)} data={availableChannels.map(item=>({value:item.key,label:`${item.icon} ${item.label}${(item.accountName || (item.key==="EMAIL" && emailAddress))?` / ${item.accountName || emailAddress}`:""}`}))}/>
+            {client && showReplyChannels && (
+              <div className="communications-reply-channel">
+                <span className="communications-reply-channel-caption" aria-hidden="true">{ui.replyChannel}</span>
+                <ActionIcon.Group aria-label={ui.replyChannel}>
+                  {availableChannels.map(item => {
+                    const account = item.accountName || (item.key === "EMAIL" ? emailAddress : undefined);
+                    const label = account ? `${item.label} / ${account}` : item.label;
+                    const selected = item.key === activeChannel;
+                    return (
+                      <CrmActionIcon key={item.key} type="button" size={36} variant={selected ? "light" : "default"}
+                        aria-label={label} aria-pressed={selected} title={label} disabled={busy || changingReplyChannel}
+                        onClick={() => void changeReplyChannel(item.key)}>
+                        <ReplyChannelIcon channel={item.key} fallback={item.icon} />
+                      </CrmActionIcon>
+                    );
+                  })}
+                </ActionIcon.Group>
+              </div>
             )}
             {client&&client.status!=="LEAD"&&<button type="button" className="communications-open-client" onClick={openClientFromInbox}>{ui.openClient}</button>}
             {client&&<Menu withinPortal position="bottom-end">
@@ -2027,6 +2114,26 @@ export function CommunicationsWorkspace({onNavigate:navigate,onRegisterBeforeLea
                   text.trim() && <small role="status">{ui.invoiceSeparateSend}</small>}
               </div>
             )}
+            {instagramReplyExpired && (
+              <Alert color="orange" p="xs" mb="xs" role="status">
+                <Group gap="xs" justify="space-between" wrap="wrap">
+                  <Text id="instagram-reply-window-notice" size="xs" fw={600}>{ui.instagramStandardReplyExpired}</Text>
+                  <Group gap="xs" wrap="wrap">
+                    {emailAddress && (
+                      <Button type="button" size="lg" variant="default" disabled={busy || changingReplyChannel || deleteBusy}
+                        onClick={() => void changeReplyChannel("EMAIL", true)}>
+                        {ui.switchReplyToEmail}
+                      </Button>
+                    )}
+                    <Button component="a" size="lg" variant="default"
+                      href={instagramProfileUrl || "https://www.instagram.com/direct/inbox/"} target="_blank" rel="noopener noreferrer"
+                      title={instagramProfileUrl ? ui.instagramProfileHint : undefined}>
+                      {instagramProfileUrl ? ui.openConversationByChannel.INSTAGRAM : ui.openInstagramDirect}
+                    </Button>
+                  </Group>
+                </Group>
+              </Alert>
+            )}
             <div className="communications-compose">
               <label className="communications-attach" aria-label={ui.attachFile}>
                 <span aria-hidden>＋</span>
@@ -2039,7 +2146,11 @@ export function CommunicationsWorkspace({onNavigate:navigate,onRegisterBeforeLea
               <textarea
                 ref={composerTextarea}
                 rows={1}
-                aria-describedby={activeChannel==="EMAIL"&&emailReplyTarget?"email-reply-target":socialReplyTarget&&["FACEBOOK","INSTAGRAM","WHATSAPP"].includes(activeChannel)?"social-reply-target":undefined}
+                aria-describedby={[
+                  activeChannel === "EMAIL" && emailReplyTarget ? "email-reply-target" : undefined,
+                  socialReplyTarget && ["FACEBOOK", "INSTAGRAM", "WHATSAPP"].includes(activeChannel) ? "social-reply-target" : undefined,
+                  instagramReplyExpired ? "instagram-reply-window-notice" : undefined,
+                ].filter(Boolean).join(" ") || undefined}
                 value={text}
                 onChange={(e) => {invalidateAiOperation();currentComposerText.current=e.target.value;setText(e.target.value);e.currentTarget.style.height="auto";e.currentTarget.style.height=`${Math.min(e.currentTarget.scrollHeight,140)}px`}}
                 onBlur={event=>{if((event.relatedTarget as HTMLElement|null)?.closest(".communications-client-list"))void flushComposerDraftBeforeNavigation()}}
@@ -2063,8 +2174,9 @@ export function CommunicationsWorkspace({onNavigate:navigate,onRegisterBeforeLea
               <details className="communications-send-options"><summary aria-label={ui.sendOptions}>⌄</summary><button type="button" disabled={templateBusy||!client||!text.trim()} onClick={()=>void saveAsTemplate(text,activeChannel)}>{ui.saveAsTemplate}</button></details>
             </div>
             <div className="communications-compose-toolbar">
+                  {composerDraft&&<Button type="button" variant="default" size="compact-xs" disabled={busy||changingReplyChannel||deleteBusy} onClick={event=>{deleteTrigger.current=event.currentTarget;setDeleteTarget(composerDraft)}}>{ui.discardComposerDraft}</Button>}
                   <span className="communications-template-menu">
-                    <button type="button" disabled={!client||!templates.length||busy||bundleAwaitingResult} aria-expanded={templatesOpen} onClick={()=>setTemplatesOpen(x=>!x)}>{ui.templatesButton}</button>
+                    <Button className="communications-template-trigger" type="button" variant="default" size="compact-xs" aria-label={ui.templatesButton} disabled={!client||!templates.length||busy||bundleAwaitingResult} aria-expanded={templatesOpen} onClick={()=>setTemplatesOpen(x=>!x)}>{ui.templatesButton}</Button>
                     {templatesOpen&&<div role="menu" aria-label={ui.templatesList}>
                       {templates.map(template=><span className="communications-template-row" role="none" key={template.id}>
                         <button type="button" role="menuitem" disabled={busy||bundleAwaitingResult} onClick={()=>chooseTemplate(template)}><b>{template.name}</b><small>{template.language}</small></button>
@@ -2244,7 +2356,7 @@ export function CommunicationsWorkspace({onNavigate:navigate,onRegisterBeforeLea
       )}
       {noteOpen&&client&&<div className="phase2-overlay"><form className="phase2-modal communications-note-modal" role="dialog" aria-modal="true" aria-labelledby="communications-note-title" onSubmit={saveClientNote}><div><h2 id="communications-note-title">{ui.chatNote}</h2><button type="button" aria-label={ui.close} onClick={()=>setNoteOpen(false)}>×</button></div><label>{ui.note}<textarea autoFocus maxLength={2000} rows={6} value={noteText} onChange={event=>setNoteText(event.target.value)}/></label><footer><button type="button" onClick={()=>setNoteOpen(false)}>{ui.cancel}</button><button className="phase2-primary" disabled={busy}>{busy?ui.saving:ui.save}</button></footer></form></div>}
       <Modal opened={splitOpen&&Boolean(client)} onClose={closeSplitDialog} title={ui.splitAccounts} centered closeOnEscape={!splitBusy} closeOnClickOutside={!splitBusy} closeButtonProps={{"aria-label":ui.close,disabled:splitBusy}}><div className="communications-split-modal"><p>{ui.splitAccountsHint}</p><NativeSelect autoFocus size="md" label={ui.splitAccount} value={splitSourceId} onChange={event=>{setSplitError("");setSplitSourceId(event.target.value)}} data={client?.mergedClients?.map(item=>({value:item.sourceClientId,label:`${item.displayName}${item.channels.length?` — ${item.channels.map(value=>ui.sources[value as keyof typeof ui.sources]||value).join(", ")}`:""}`}))||[]}/>{client?.mergedClients?.find(item=>item.sourceClientId===splitSourceId)?.splitMode==="CHANNELS_ONLY"&&<Alert color="orange" className="communications-split-warning">{ui.splitLegacyWarning}</Alert>}{splitError&&<Alert color="red" role="alert">{splitError}</Alert>}<footer><Button type="button" size="md" variant="default" disabled={splitBusy} onClick={closeSplitDialog}>{ui.cancel}</Button><Button type="button" size="md" loading={splitBusy} disabled={!splitSourceId} onClick={()=>void splitClient()}>{ui.splitConfirm}</Button></footer></div></Modal>
-      {deleteTarget&&<div className="phase2-overlay communications-delete-overlay" onMouseDown={event=>{if(event.target===event.currentTarget)closeDeleteDialog()}}><section ref={deleteDialog} tabIndex={-1} className="phase2-modal communications-delete-modal" role="dialog" aria-modal="true" aria-labelledby="communications-delete-title"><div><h2 id="communications-delete-title">{deleteTarget.status==="DRAFT"||deleteTarget.status==="FAILED"?ui.clearLocalMessage:ui.deleteMessageTitle}</h2><button ref={deleteClose} type="button" aria-label={ui.close} disabled={deleteBusy} onClick={closeDeleteDialog}>×</button></div><p>{deleteTarget.status==="DRAFT"||deleteTarget.status==="FAILED"?ui.clearLocalMessageHint:ui.deleteMessageHint}</p><footer><button type="button" disabled={deleteBusy} onClick={closeDeleteDialog}>{ui.cancel}</button><button type="button" className="phase2-primary communications-delete-from-crm" disabled={deleteBusy} onClick={()=>void deleteMessage("CRM")}>{deleteBusy?ui.deleting:deleteTarget.status==="DRAFT"||deleteTarget.status==="FAILED"?ui.clearLocalMessage:ui.deleteMessageFromCrm}</button>{deleteTarget.channel==="CHATWOOT"&&deleteTarget.status==="SENT"&&Boolean(deleteTarget.externalId)&&<button type="button" className="phase2-primary communications-delete-for-client" disabled={deleteBusy} onClick={()=>void deleteMessage("CLIENT")}>{deleteBusy?ui.deleting:ui.deleteMessageForClient}</button>}</footer></section></div>}
+      {deleteTarget&&<div className="phase2-overlay communications-delete-overlay" onMouseDown={event=>{if(event.target===event.currentTarget)closeDeleteDialog()}}><section ref={deleteDialog} tabIndex={-1} className="phase2-modal communications-delete-modal" role="dialog" aria-modal="true" aria-labelledby="communications-delete-title"><div><h2 id="communications-delete-title">{deleteTarget.status==="DRAFT"?ui.discardComposerDraft:deleteTarget.status==="FAILED"?ui.clearLocalMessage:ui.deleteMessageTitle}</h2><button ref={deleteClose} type="button" aria-label={ui.close} disabled={deleteBusy} onClick={closeDeleteDialog}>×</button></div><p>{deleteTarget.status==="DRAFT"?ui.discardComposerDraftHint:deleteTarget.status==="FAILED"?ui.clearLocalMessageHint:ui.deleteMessageHint}</p><footer><button type="button" disabled={deleteBusy} onClick={closeDeleteDialog}>{ui.cancel}</button><button type="button" className="phase2-primary communications-delete-from-crm" disabled={deleteBusy} onClick={()=>void deleteMessage("CRM")}>{deleteBusy?ui.deleting:deleteTarget.status==="DRAFT"?ui.discardComposerDraft:deleteTarget.status==="FAILED"?ui.clearLocalMessage:ui.deleteMessageFromCrm}</button>{deleteTarget.channel==="CHATWOOT"&&deleteTarget.status==="SENT"&&Boolean(deleteTarget.externalId)&&<button type="button" className="phase2-primary communications-delete-for-client" disabled={deleteBusy} onClick={()=>void deleteMessage("CLIENT")}>{deleteBusy?ui.deleting:ui.deleteMessageForClient}</button>}</footer></section></div>}
       {ordering&&client&&clientDetail&&<OrderPanel client={clientDetail} request={api} initialAthleteId={selectedAthleteId} onClose={()=>{setOrdering(false);orderTriggerRef.current?.focus()}} onSaved={async()=>{setOrdering(false);await Promise.all([loadClientDetail(client.id),loadClients(client.id,currentClientCount.current,currentSearch.current,currentSocialFilters.current,currentOrderScope.current)])}}/>}
       {tasking&&client&&taskBoard&&<TaskDialog allowClientNavigation={Boolean(onNavigate)}
         task={{columnId:taskBoard.columns[0]?.id,type:"CLIENT",markerColor:"#7047eb",labels:[],client:{id:client.id,displayName:client.displayName}}}

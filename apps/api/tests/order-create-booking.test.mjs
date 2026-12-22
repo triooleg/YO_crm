@@ -25,13 +25,17 @@ test("a booking status and its base stage are persisted with the order under the
 
 test("new and booked orders without a photo use the normal write path", async () => {
   const { OrdersService } = loadTargetModule("orders/orders.service.ts");
+  const { loadOrderSourceMap } = loadTargetModule("orders/order-source.ts");
   const calls = [];
+  const persistedOrders = [];
+  const activities = [];
+  const client = { id: "client-1", source: "WHATSAPP" };
   const option = { id: "manual-booking", baseStatus: "NEW_LEAD", archivedAt: null };
   const tx = {
     $executeRaw: async () => undefined,
     $executeRawUnsafe: async () => undefined,
     appSetting: { findUnique: async () => null },
-    client: { findFirst: async () => ({ id: "client-1" }) },
+    client: { findFirst: async () => ({ ...client }) },
     orderStatusOption: { findUnique: async ({ where }) => {
       assert.equal(where.id, option.id);
       return option;
@@ -41,11 +45,13 @@ test("new and booked orders without a photo use the normal write path", async ()
       findMany: async () => [],
       create: async ({ data }) => {
         calls.push(data);
-        return { ...data, id: "order-1" };
+        const order = { ...data, id: `order-${calls.length}` };
+        persistedOrders.push(order);
+        return order;
       },
     },
     orderItem: { findMany: async () => [] },
-    activity: { create: async () => undefined },
+    activity: { create: async ({ data }) => { activities.push(data); } },
     auditLog: { create: async () => undefined },
   };
   const service = new OrdersService({ $transaction: callback => callback(tx) });
@@ -53,7 +59,17 @@ test("new and booked orders without a photo use the normal write path", async ()
   const actor = { id: "manager-1" };
 
   await service.create(base, actor);
+  client.source = "EMAIL";
   await service.create({ ...base, initialStatus: "BOOKING" }, actor);
+  client.source = "FACEBOOK";
+  const reportReader = { order: { findMany: async () => persistedOrders.map(order => ({
+    ...order,
+    activities: activities.filter(event => event.orderId === order.id),
+  })) } };
+  assert.deepEqual(await loadOrderSourceMap(reportReader, ["order-1", "order-2"]), {
+    "order-1": "WHATSAPP",
+    "order-2": "EMAIL",
+  });
   assert.equal(calls[0].salesStatusOptionId, undefined);
   assert.equal(calls[1].salesStatusOptionId, option.id);
   assert.equal(calls[1].salesStatus, "NEW_LEAD");

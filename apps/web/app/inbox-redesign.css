@@ -103,7 +103,7 @@
   gap: 6px 8px;
   min-inline-size: 0;
   min-block-size: 58px;
-  padding: 8px 12px;
+  padding: 14px 12px 8px;
   background: var(--inbox-surface);
 }
 
@@ -120,8 +120,19 @@
   font-size: 15px;
 }
 
-.inbox-reference-shell .communications-page .communications-chat-client-copy > b {
+.inbox-reference-shell .communications-page .communications-chat-identity {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.inbox-reference-shell .communications-page .communications-chat-identity > b {
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--inbox-text);
   font-size: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .inbox-reference-shell .communications-page .communications-chat-badges {
@@ -139,17 +150,34 @@
   max-inline-size: 100%;
 }
 
-.communications-page .communications-chat-header .crm-native-select {
-  flex: 0 1 auto;
-  inline-size: 260px;
-  min-inline-size: 0;
+.communications-page .communications-reply-channel {
+  position: relative;
+  flex: 0 0 auto;
   max-inline-size: 100%;
-  margin-inline-start: 0;
 }
 
-.communications-page .communications-chat-header .crm-native-select .mantine-NativeSelect-input {
-  inline-size: 100%;
-  min-inline-size: 0;
+.communications-page .communications-reply-channel > .communications-reply-channel-caption {
+  position: absolute;
+  inset-block-end: calc(100% + 4px);
+  inset-inline-start: 0;
+  color: var(--inbox-muted);
+  font-size: 11px;
+  line-height: 12px;
+  white-space: nowrap;
+}
+
+.communications-page .communications-reply-channel .communications-source-icon {
+  pointer-events: none;
+}
+
+.communications-page .communications-reply-channel .communications-source-icon svg {
+  inline-size: 16px;
+  block-size: 16px;
+}
+
+.communications-page .communications-reply-channel button[aria-pressed="true"] {
+  z-index: 1;
+  border-color: var(--violet);
 }
 
 .inbox-reference-shell .communications-page .communications-messages {
@@ -281,6 +309,10 @@
 .inbox-reference-shell .communications-page .communications-compose textarea {
   min-inline-size: 0;
   box-sizing: border-box;
+}
+
+.inbox-reference-shell .communications-page :is(.communications-compose, .communications-compose:has(.communications-emoji-control)) textarea {
+  min-block-size: 94px;
 }
 
 .inbox-reference-shell .communications-page .communications-compose > button {
@@ -486,18 +518,23 @@
     .communications-split-client,
     .communications-chat-account,
     .communications-open-client,
-    .crm-native-select
+    .communications-reply-channel
   ) {
     display: none;
   }
 
   .inbox-reference-shell .communications-page .communications-chat-header > :is(
-    .communications-chat-actions, .communications-chat-spam, .communications-split-client, .communications-open-client, .crm-native-select
+    .communications-chat-actions, .communications-chat-spam, .communications-split-client, .communications-open-client, .communications-reply-channel
   ) {
     order: 4;
   }
 
-  .inbox-reference-shell .communications-page .communications-chat-header .mantine-NativeSelect-input {
+  .inbox-reference-shell .communications-page .communications-chat-header > :is(.communications-reply-channel, .communications-open-client) {
+    margin-block-start: 12px;
+  }
+
+  .inbox-reference-shell .communications-page .communications-reply-channel button {
+    min-inline-size: 40px;
     min-block-size: 40px;
   }
 
@@ -619,6 +656,18 @@
   position: relative;
 }
 
+.inbox-reference-shell .communications-page .communications-template-menu > .communications-template-trigger {
+  min-block-size: 28px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+@media (max-width: 900px) {
+  .inbox-reference-shell .communications-page .communications-template-menu > .communications-template-trigger {
+    min-block-size: 40px;
+  }
+}
+
 .communications-page .communications-compose-toolbar .communications-template-menu > div {
   inset-inline: 0 auto;
   max-inline-size: min(320px, 78vw);
@@ -629,13 +678,22 @@
 }
 
 @media (min-width: 901px) {
-  .inbox-reference-shell .communications-page .communications-chat-header .communications-reply-channel {
-    inline-size: clamp(146px, 14vw, 230px);
+  .inbox-reference-shell .communications-page .communications-chat-client-copy {
+    flex-direction: row;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .inbox-reference-shell .communications-page .communications-chat-identity {
+    flex: 0 0 auto;
+    max-inline-size: 52%;
   }
 
   .inbox-reference-shell .communications-page .communications-chat-client .communications-chat-badges {
     display: flex;
     flex-wrap: wrap;
+    min-inline-size: 0;
+    margin-block-start: 0;
     overflow: visible;
   }
 

@@ -40,6 +40,7 @@ const orderRequire = specifier => {
   if (specifier === "sharp") return () => ({ metadata: async () => ({}), jpeg: () => ({ toBuffer: async () => Buffer.alloc(0) }) });
   if (specifier === './order-assignment-eligibility' || specifier === './order-source' || specifier === './order-list-read-model' || specifier === './website-order-fee') return loadTargetModule('orders/'+specifier.slice(2)+'.ts');
   if (specifier === "../finance/invoice-number") return loadTargetModule("finance/invoice-number.ts");
+  if (specifier === "../finance/invoice-allocation") return loadTargetModule("finance/invoice-allocation.ts");
   if (specifier === "../clients/measurement-data") return loadTargetModule("clients/measurement-data.ts");
   if (specifier === "./order-client-history") return loadTargetModule("orders/order-client-history.ts");
   if (specifier === "../clients/clients-workspace-read") return loadTargetModule("clients/clients-workspace-read.ts");
@@ -226,4 +227,15 @@ test("оплата в валюте заказа не запрашивает ку
   assert.equal(payment.currency, "EUR");
   assert.equal(payment.appliedAmountMinor, undefined);
   assert.equal(payment.exchangeRateSnapshot, undefined);
+});
+
+test("payment void protects an invoice issued in another currency using its original amount", async () => {
+  const invoice = { currency: "USD", totalMinor: 3955, dataSnapshot: {
+    immutableInvoice: true, currencyConversion: { from: "EUR", to: "USD", originalTotalMinor: 3500 },
+  }};
+  const { service, order, payment, writes } = cancellationFixture({ orderPatch: { invoices: [invoice] } });
+  await assert.rejects(service.voidPayment(order.id, payment.id, {
+    reason: "Ошибочная запись", expectedOrderUpdatedAt: order.updatedAt.toISOString(),
+  }, { id: "owner" }), /нарушит оплату/);
+  assert.equal(writes.length, 0);
 });

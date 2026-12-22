@@ -17,10 +17,11 @@ function load(path) {
  new Function('require','module','exports','__dirname',js)(local,module,module.exports,dirname(filename));return module.exports;
 }
 const {OrderDocumentsService} = load('finance/order-documents.service.ts');
+const {ExchangeRatesService} = load('finance/exchange-rates.ts');
 const {FinanceService} = load('finance/finance.service.ts');
 const {invoiceDisplayNumber,presentInvoice} = load('finance/invoice-number.ts');
 const user = {id:'staff-1',role:'ADMIN'};
-function fixture() {
+function fixture(rates) {
  const db=createDatabase();
  for(const name of ['appSetting','documentTemplate','invoice']) {
   db.state[name]=[];
@@ -37,7 +38,7 @@ function fixture() {
  db.state.order.push({id:'order-1',clientId:'client-1',number:'YO-1',currency:'EUR',priceMinor:33000,deliveryMinor:3000,discountMinor:0,taxMinor:500,giftWrapMinor:0,createdAt:new Date('2026-10-20'),archivedAt:null,client:{displayName:'Test Buyer',address:'Test address'},items:[{name:'Leotard',quantity:2,priceMinor:15000}],payments:[{amountMinor:35000,currency:'EUR',receivedAt:new Date(),method:'BANK_TRANSFER'}]});
  db.state.appSetting.push({id:'seller',section:'finance',key:'sellerName',value:'Test Seller'});
  db.state.appSetting.push({id:'address',section:'finance',key:'sellerAddress',value:'Test seller address'});
- return {db,documents:new OrderDocumentsService(db)};
+ return {db,documents:new OrderDocumentsService(db,rates ?? new ExchangeRatesService(db))};
 }
 test('invoice preview freezes final total and signed balance, downloads real PDF without creating Invoice',async()=>{
  const {db,documents}=fixture();
@@ -57,6 +58,44 @@ test('invoice preview freezes final total and signed balance, downloads real PDF
 
 
 const config = (extra={})=>({title:'INVOICE',fieldKeys:['client.name','table.items','finance.total'],seller:{name:'Seller test',address:'Seller address'},...extra});
+
+test('template and order invoice previews show the delivery recipient and freeze it in the issued invoice', async () => {
+ const f=fixture(),order=f.db.state.order[0],recipient='Shipping Recipient';
+ order.deliveryRecipient='  '+recipient+'  ';
+ order.deliveryAddressText='Sample shipping address';
+ const template={orderId:order.id,kind:'INVOICE',language:'en',config:config({showLogo:false})};
+ const settingsPreview=await f.documents.previewTemplateHtml(template,user);
+ const settingsPdf=await f.documents.previewTemplate(template,user);
+ assert.match(settingsPreview.html,/>Shipping Recipient</);
+ assert.doesNotMatch(settingsPreview.html,/Test Buyer/);
+ assert.match(pdfPages(settingsPdf).join(''),/Shipping Recipient/);
+
+ const preview=await f.documents.invoicePreview({orderId:order.id,templateKey:'builtin-invoice-en-sepa'},user);
+ assert.ok(/<p>Shipping Recipient(?:\s|<)/.test(preview.html),'Bill To must start with the delivery recipient');
+ assert.doesNotMatch(preview.html,/Test Buyer/);
+ const before=await f.documents.invoicePreviewDocument(preview.previewToken,user);
+ assert.match(pdfPages(before.pdf).join(''),/Shipping Recipient/);
+ order.deliveryRecipient='Updated Recipient';
+ const issued=await f.documents.invoiceFromTemplate({previewToken:preview.previewToken,idempotencyKey:'recipient-frozen'},user);
+ assert.equal(issued.customer.name,recipient);
+ assert.equal(issued.dataSnapshot.values['client.name'],recipient);
+ assert.equal(order.client.displayName,'Test Buyer');
+ assert.deepEqual((await new FinanceService(f.db,undefined,f.documents).document(issued.id)).pdf,before.pdf);
+});
+
+test('invoice name requirements use the recipient first and fall back to the client for a blank recipient', async () => {
+ const f=fixture(),order=f.db.state.order[0],input={orderId:order.id,templateKey:'builtin-invoice-en-sepa'};
+ order.client.displayName=' ';
+ order.deliveryRecipient='Only Shipping Name';
+ assert.match((await f.documents.invoicePreview(input,user)).html,/>Only Shipping Name</);
+ order.client.displayName='Fallback Buyer';
+ order.deliveryRecipient='   ';
+ assert.match((await f.documents.invoicePreview(input,user)).html,/>Fallback Buyer</);
+ order.deliveryRecipient=null;
+ assert.match((await f.documents.invoicePreview(input,user)).html,/>Fallback Buyer</);
+ order.client.displayName=' ';
+ await assert.rejects(f.documents.invoicePreview(input,user),error=>error.getResponse().fields.includes('customer.name'));
+});
 
 test('order number is the invoice number in preview, saved copies and PDF filename, frozen independently of registration keys',async()=>{
  const f=fixture();f.db.state.order[0].number='YO-646';
@@ -221,9 +260,80 @@ test('collision rejects save explicitly without changing the PDF or frozen numbe
  const results=await Promise.allSettled([f.documents.invoiceFromTemplate({previewToken:a.previewToken,idempotencyKey:'race-a'},user),f.documents.invoiceFromTemplate({previewToken:b.previewToken,idempotencyKey:'race-b'},user)]);
  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.match(results.find(r=>r.status==='rejected').reason.message,/новый предпросмотр/);assert.equal(f.db.state.invoice.length,1);
 });
-test('currency mismatch and disallowed edits fail before preview persistence; metadata allowlist permits dated note',async()=>{
- const f=fixture(),wrong=await custom(f,{currency:'USD'});
- await assert.rejects(f.documents.invoicePreview({orderId:'order-1',templateKey:wrong.id},user),/Валюта/);
+test('EUR order can use a USD template and save the exact PDF and exchange rate from preview', async () => {
+ const f=fixture(),order=f.db.state.order[0];
+ order.priceMinor=33001;
+ const fieldKeys=['table.items','finance.itemsTotal','finance.delivery','finance.total','finance.paid','finance.balance','table.payments'];
+ const template=await custom(f,{currency:'USD',fieldKeys,showLogo:false});
+ f.db.state.appSetting.push({section:'finance',key:'exchangeRateProvider',value:'ECB'});
+ const rate={baseCurrency:'EUR',quoteCurrency:'USD',decimal:'1.12345',numerator:'22469',denominator:'20000',sourceSeriesOrValcode:'EXR/D.USD.EUR.SP00.A'};
+ const cache={version:1,provider:'ECB',officialUrl:'https://data.ecb.europa.eu/help/api/data',effectiveDate:new Date().toISOString().slice(0,10),fetchedAt:new Date().toISOString(),rates:[rate]};
+ f.db.state.appSetting.push({section:'finance',key:'exchangeRateCache',value:cache});
+ const expectedTotal=37075;
+ const settings=await f.documents.previewTemplateHtml({orderId:order.id,kind:'INVOICE',language:'en',config:template.config},user);
+ assert.match(settings.html,/370\.75/);
+ const preview=await f.documents.invoicePreview({orderId:order.id,templateKey:template.id},user);
+ assert.equal(preview.totalMinor,expectedTotal);
+ assert.equal(preview.currency,'USD');
+ const pdf=await f.documents.invoicePreviewDocument(preview.previewToken,user);
+ assert.match(pdfPages(pdf.pdf).join(''),/370\.75/);
+ cache.rates=[];
+ const invoice=await f.documents.invoiceFromTemplate({previewToken:preview.previewToken,idempotencyKey:'fx'},user);
+ const snapshot=invoice.dataSnapshot;
+ assert.equal(invoice.currency,'USD');
+ assert.equal(invoice.totalMinor,expectedTotal);
+ assert.equal(snapshot.currencyConversion.from,'EUR');
+ assert.equal(snapshot.currencyConversion.originalTotalMinor,33001);
+ assert.equal(snapshot.currencyConversion.effectiveDate,cache.effectiveDate);
+ assert.deepEqual(snapshot.currencyConversion.rate,{numerator:'22469',denominator:'20000'});
+ assert.equal(snapshot.values['finance.itemsTotal'].minor,33704);
+ assert.deepEqual(snapshot.values['finance.paid'],{minor:39321,currency:'USD'});
+ assert.deepEqual(snapshot.values['finance.balance'],{minor:-2246,currency:'USD'});
+ assert.equal(snapshot.items.reduce((sum,item)=>sum+item.amountMinor*item.quantity,snapshot.values['finance.delivery'].minor),expectedTotal);
+ assert.equal(snapshot.payments[0].currency,'EUR');
+ assert.equal(snapshot.payments[0].amountMinor,35000);
+ assert.equal(order.currency,'EUR');
+ assert.equal(order.priceMinor,33001);
+ assert.deepEqual((await new FinanceService(f.db,undefined,f.documents).document(invoice.id)).pdf,pdf.pdf);
+ const finance = new FinanceService(f.db,undefined,f.documents);
+ const legacyPreview = await f.documents.invoicePreview({orderId:order.id,templateKey:'builtin-invoice-en-sepa'},user);
+ const legacy = await f.documents.invoiceFromTemplate({previewToken:legacyPreview.previewToken,idempotencyKey:'legacy-allocated'},user);
+ order.payments[0].amountMinor=33000;
+ await assert.rejects(finance.updateInvoice(invoice.id,{status:'PAID'},user),/до полной оплаты/);
+ f.db.state.order[0].payments[0].amountMinor=33001;
+ assert.equal((await finance.updateInvoice(invoice.id,{status:'PAID'},user)).status,'PAID');
+ await f.documents.archiveInvoice(invoice.id,user);
+ await assert.rejects(finance.updateInvoice(legacy.id,{status:'PAID'},user),/до полной оплаты/);
+});
+
+test('missing exchange rate fails before preview persistence',async()=>{
+ const f=fixture({currentOrRefresh:async()=>{throw Error('unavailable')}});
+ const template=await custom(f,{currency:'USD'});
+ await assert.rejects(f.documents.invoicePreview({orderId:'order-1',templateKey:template.id},user),/Курс EUR\/USD временно недоступен/);
+ assert.equal(f.db.state.invoice.length,0);
+ assert.equal(f.db.state.appSetting.filter(row=>row.section==='invoice-previews').length,0);
+});
+
+test('invoice preview uses a cached quote for managers and preserves a balance below one converted cent',async()=>{
+ const observation={baseCurrency:'USD',quoteCurrency:'UAH',decimal:'40',numerator:'40',denominator:'1',sourceSeriesOrValcode:'USD'};
+ const cache={version:1,provider:'NBU',officialUrl:'https://bank.gov.ua/NBUStatService/v1/statdirectory/exchangeNew',effectiveDate:new Date().toISOString().slice(0,10),fetchedAt:new Date().toISOString(),rates:[observation]};
+ let refreshes=0;
+ const f=fixture({status:async()=>({cache}),currentOrRefresh:async()=>{refreshes++;throw Error('no refresh permitted')}});
+ const order=f.db.state.order[0], manager={...user,role:'MANAGER'};
+ Object.assign(order,{currency:'UAH',priceMinor:4001,deliveryMinor:0,taxMinor:0});
+ order.items=[{name:'Leotard',quantity:1,priceMinor:4001}];
+ Object.assign(order.payments[0],{currency:'UAH',amountMinor:4000});
+ const template=await custom(f,{currency:'USD',fieldKeys:['table.items','finance.total','finance.balance'],showLogo:false});
+ const preview=await f.documents.invoicePreview({orderId:order.id,templateKey:template.id},manager);
+ assert.equal(preview.totalMinor,100);
+ assert.match(preview.html,/\$0\.00 \(UAH\s*0\.01\)/);
+ const unsupported=await custom(f,{currency:'EUR'});
+ await assert.rejects(f.documents.invoicePreview({orderId:order.id,templateKey:unsupported.id},manager),/нет доступного курса UAH\/EUR/);
+ assert.equal(refreshes,0);
+});
+
+test('disallowed edits fail before preview persistence; metadata allowlist permits dated note',async()=>{
+ const f=fixture();
  await assert.rejects(f.documents.invoicePreview({orderId:'order-1',templateKey:'builtin-invoice-en-sepa',metadata:{notes:'forbidden'}},user),/запрещает/);
  const t=await custom(f,{editableMetadata:['issueDate','notes'],notes:'Default'}),p=await f.documents.invoicePreview({orderId:'order-1',templateKey:t.id,metadata:{issueDate:'2026-10-22',notes:'Custom note'}},user);
  const i=await f.documents.invoiceFromTemplate({previewToken:p.previewToken,idempotencyKey:'metadata'},user);

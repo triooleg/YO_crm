@@ -157,9 +157,9 @@ for (const kind of ['manual', 'ai'] as const) test(`initial ${kind} draft restor
   const draft = kind === 'ai' ? aiDraft : manualDraft;
   const state = await inboxFixture(page, { initialDraft: kind, secondChannel: true }); await openInbox(page);
   const composer = page.locator('.communications-compose textarea'); await expect(composer).toHaveValue(draft.content);
-  const channels = page.locator('.communications-chat-header select');
-  await channels.selectOption('WHATSAPP'); await expect(composer).toHaveValue('QA stored WhatsApp manual draft');
-  await channels.selectOption('FACEBOOK'); await expect(composer).toHaveValue(draft.content);
+  const channels = page.getByRole('group', { name: 'Канал ответа', exact: true });
+  await channels.getByRole('button', { name: 'WhatsApp', exact: true }).click(); await expect(composer).toHaveValue('QA stored WhatsApp manual draft');
+  await channels.getByRole('button', { name: 'Facebook', exact: true }).click(); await expect(composer).toHaveValue(draft.content);
   await expect(page.getByRole('switch', { name: switchName, exact: true })).not.toBeChecked();
   await page.locator('.communications-compose').getByRole('button', { name: 'Отправить', exact: true }).click();
   await expect(composer).toHaveValue('');

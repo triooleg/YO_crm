@@ -22,7 +22,7 @@ test('history Back waits for a pending Inbox draft flush before remount and Forw
  await page.goBack();await expect.poll(()=>state.saved.length).toBe(1);
  await expect(text).toHaveValue('Не потерять при Назад');await expect(page.locator('.tasks-workspace')).toHaveCount(0);
  state.release();await expect(text).toHaveCount(0);await expect(page).toHaveURL(/section=tasks/);
- await page.goForward();await expect(page.getByLabel('Канал ответа',{exact:true})).toHaveValue('INSTAGRAM');
+ await page.goForward();await expect(page.getByRole('group',{name:'Канал ответа',exact:true}).getByRole('button',{name:'Instagram',exact:true})).toHaveAttribute('aria-pressed','true');
  await expect(text).toHaveValue('Не потерять при Назад');expect(state.saved).toEqual(['Не потерять при Назад']);
 });
 test('history draft failure preserves Inbox text and restores its address instead of remounting',async({page})=>{

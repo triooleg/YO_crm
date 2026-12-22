@@ -232,13 +232,37 @@ for (const viewport of viewports) {
       await expect(rail).toBeHidden();
     }
 
-    const channel = header.getByLabel(ui.replyChannel);
+    const channels = header.getByRole("group", { name: ui.replyChannel, exact: true });
+    const facebookName = `${ui.sources.FACEBOOK} / Messenger QA`;
+    const emailName = `${ui.sources.EMAIL} / ${email}`;
+    const facebookChannel = channels.getByRole("button", { name: facebookName, exact: true });
+    const emailChannel = channels.getByRole("button", { name: emailName, exact: true });
     if (mobile) {
       await expect(mobileActions).toHaveAccessibleName(ui.chatActions);
+      await expect(mobileActions).toHaveAttribute("aria-expanded", "false");
+      await expect(channels).toBeHidden();
       await mobileActions.click();
+      await expect(mobileActions).toHaveAttribute("aria-expanded", "true");
     }
-    await expect(channel).toHaveValue("FACEBOOK");
-    await expect(channel.locator("option")).toHaveCount(2);
+    await expect(channels).toBeVisible();
+    await expect(channels.getByRole("button")).toHaveCount(2);
+    await expect(facebookChannel).toHaveAttribute("title", facebookName);
+    await expect(emailChannel).toHaveAttribute("title", emailName);
+    await expect(facebookChannel).toHaveAttribute("aria-pressed", "true");
+    await expect(emailChannel).toHaveAttribute("aria-pressed", "false");
+    await expectInsideViewport(channels, viewport);
+    const headerBounds = await box(header);
+    for (const button of [facebookChannel, emailChannel]) {
+      const bounds = await box(button);
+      expect(bounds.x).toBeGreaterThanOrEqual(headerBounds.x - 1);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(headerBounds.x + headerBounds.width + 1);
+      expect(bounds.y).toBeGreaterThanOrEqual(headerBounds.y - 1);
+      expect(bounds.y + bounds.height).toBeLessThanOrEqual(headerBounds.y + headerBounds.height + 1);
+      if (mobile) {
+        expect(bounds.width).toBeGreaterThanOrEqual(40);
+        expect(bounds.height).toBeGreaterThanOrEqual(40);
+      }
+    }
     if (mobile) {
       await expect(header.getByRole("button", { name: ui.clientCard, exact: true })).toBeVisible();
       await expect(desktopActions).toHaveAccessibleName(ui.conversationMenu);
@@ -248,6 +272,9 @@ for (const viewport of viewports) {
       await mobileActions.click();
     } else {
       await expect(header.getByRole("button", { name: ui.openClient, exact: true })).toBeVisible();
+      const identity = await box(header.locator(".communications-chat-identity b"));
+      const group = await box(channels);
+      expect(identity.x + identity.width).toBeLessThanOrEqual(group.x + 1);
     }
 
     await composer.fill(draftText);
@@ -292,13 +319,31 @@ for (const viewport of viewports) {
       await expect(context.getByText("Спортсменка 24", { exact: true })).toBeAttached();
       await expectIndependentScroll(rail.locator(".communications-client-list"), chat.locator(".communications-messages"), context);
       await exerciseDesktopPanels(page, rail, chat, context);
-      await channel.selectOption("EMAIL");
-      await expect(channel).toHaveValue("EMAIL");
+      await emailChannel.press("Enter");
+      await expect(emailChannel).toHaveAttribute("aria-pressed", "true");
+      await expect(facebookChannel).toHaveAttribute("aria-pressed", "false");
       await expect(composer).toHaveValue("");
       expect(drafts.get("FACEBOOK")?.content).toBe(draftText);
       await chat.getByRole("button", { name: ui.chooseReplyChannel.replace("{channel}", ui.sources.FACEBOOK) }).last().click();
-      await expect(channel).toHaveValue("FACEBOOK");
+      await expect(facebookChannel).toHaveAttribute("aria-pressed", "true");
       await expect(composer).toHaveValue(draftText);
+    }
+
+    if (width === 390) {
+      if (await mobileActions.getAttribute("aria-expanded") === "true") await mobileActions.click();
+      await expect(channels).toBeHidden();
+      await mobileActions.click();
+      await emailChannel.click();
+      await expect(emailChannel).toHaveAttribute("aria-pressed", "true");
+      await expect(facebookChannel).toHaveAttribute("aria-pressed", "false");
+      await expect(composer).toHaveValue("");
+      expect(drafts.get("FACEBOOK")?.content).toBe(draftText);
+      await facebookChannel.click();
+      await expect(facebookChannel).toHaveAttribute("aria-pressed", "true");
+      await expect(composer).toHaveValue(draftText);
+      await mobileActions.click();
+      await expect(channels).toBeHidden();
+      await expect(header.locator(".communications-mobile-active-channel")).toHaveText(ui.sources.FACEBOOK);
     }
 
     expect(deliveryRequests).toEqual([]);

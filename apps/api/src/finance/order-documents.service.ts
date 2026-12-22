@@ -1,12 +1,14 @@
 import { plainToInstance } from "class-transformer";
 import { validateSync } from "class-validator";
 import { createHash, randomUUID } from "node:crypto";
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
 import { OrderDocumentKind, Prisma, type User } from "@prisma/client";
 import { PrismaService } from "../prisma.service";
 import { CreateDocumentTemplateDto, CreateInvoiceDto, CreateOrderDocumentDto, PreviewOrderDocumentDto, UpdateDocumentTemplateDto, InvoicePreviewDto, InvoiceFromTemplateDto, ValidateDocumentTemplateDto, PreviewDocumentTemplateDto, TemplateRevisionDto, DocumentTemplateConfigDto } from "./finance.dto";
 import { buildOrderDocumentSnapshot, builtInDocumentTemplates, mergeInvoiceItems, normalizeDocumentFieldKeys, normalizeDocumentKind, normalizeDocumentLanguage, normalizeTemplateConfig, orderDocumentFieldDefinitions, updateInvoiceSnapshot, type DocumentTemplateConfig, type DocumentTemplateView } from "./order-document-model";
-import { invoiceTemplateSnapshot } from "./invoice-template-model";
+import { convertInvoiceSnapshot, invoiceTemplateSnapshot } from "./invoice-template-model";
+import { buildPaymentConversion, convertMinorWithRate, EXCHANGE_RATE_CURRENCIES, ExchangeRatesService, type ExchangeRateCurrency } from "./exchange-rates";
+import { invoiceAllocation } from "./invoice-allocation";
 import { invoiceDisplayNumber } from "./invoice-number";
 import { resolveInvoiceBranding } from "./invoice-branding";
 import { renderOrderDocumentPdf, renderSimplifiedInvoiceHtml } from "./order-document-pdf";
@@ -20,7 +22,7 @@ const orderDocumentInclude = {
 
 @Injectable()
 export class OrderDocumentsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly exchangeRates: ExchangeRatesService) {}
 
   async templates(): Promise<DocumentTemplateView[]> {
     const builtIns = await this.configuredBuiltIns();
@@ -58,19 +60,54 @@ export class OrderDocumentsService {
     return config;
   }
 
-  private async templatePreviewSource(dto:PreviewDocumentTemplateDto) {
+  private async invoiceSnapshot(order: Parameters<typeof invoiceTemplateSnapshot>[0], config: DocumentTemplateConfig, language: string, user: User) {
+    const snapshot = invoiceTemplateSnapshot(order, config, language);
+    if (!config.currency || config.currency === order.currency) {
+      return { dataSnapshot: snapshot, totalMinor: order.priceMinor };
+    }
+    const supportedCurrency = (value: string): value is ExchangeRateCurrency => EXCHANGE_RATE_CURRENCIES.some(currency => currency === value);
+    const from = order.currency, to = config.currency;
+    if (!supportedCurrency(from) || !supportedCurrency(to)) {
+      throw new BadRequestException(`CRM не поддерживает конвертацию инвойса из ${from} в ${to}`);
+    }
+    let cache;
+    try {
+      cache = user.role === "MANAGER"
+        ? (await this.exchangeRates.status()).cache
+        : await this.exchangeRates.currentOrRefresh(user);
+      if (!cache) throw new Error("Exchange rate cache is empty");
+    } catch {
+      throw new ServiceUnavailableException(`Курс ${from}/${to} временно недоступен. Повторите попытку или выберите шаблон в валюте заказа`);
+    }
+    let quote;
+    try {
+      quote = buildPaymentConversion(cache, 0, from, to);
+    } catch {
+      throw new ServiceUnavailableException(`У выбранного источника нет доступного курса ${from}/${to}. Выберите другой источник курсов в настройках финансов или шаблон в валюте заказа`);
+    }
+    try {
+      const totalMinor = convertMinorWithRate(order.priceMinor, quote.snapshot.rate);
+      if (order.priceMinor > 0 && totalMinor === 0) throw new Error("Converted total rounded to zero");
+      const conversion = { ...quote.snapshot, originalTotalMinor: order.priceMinor };
+      return { dataSnapshot: convertInvoiceSnapshot(snapshot, conversion, totalMinor, order.items?.length ?? 0, language), totalMinor };
+    } catch {
+      throw new BadRequestException("Сумма после конвертации инвойса вне допустимого диапазона");
+    }
+  }
+
+  private async templatePreviewSource(dto:PreviewDocumentTemplateDto,user:User) {
     const config=this.validateTemplate(dto),order=await this.order(dto.orderId);
-    const dataSnapshot=dto.kind&&dto.kind!=="INVOICE"?buildOrderDocumentSnapshot(order,config.fieldKeys):invoiceTemplateSnapshot(order,config,dto.language);
+    const dataSnapshot=dto.kind&&dto.kind!=="INVOICE"?buildOrderDocumentSnapshot(order,config.fieldKeys):(await this.invoiceSnapshot(order,config,dto.language,user)).dataSnapshot;
     const branding=config.showLogo&&(!dto.kind||dto.kind==="INVOICE")?await resolveInvoiceBranding(this.prisma):{};
     return {title:config.title,language:dto.language,templateSnapshot:config,dataSnapshot,issueDate:new Date(),number:order.number,...branding};
   }
 
-  async previewTemplate(dto: PreviewDocumentTemplateDto) {
-    return renderOrderDocumentPdf(await this.templatePreviewSource(dto));
+  async previewTemplate(dto: PreviewDocumentTemplateDto, user: User) {
+    return renderOrderDocumentPdf(await this.templatePreviewSource(dto,user));
   }
 
-  async previewTemplateHtml(dto:PreviewDocumentTemplateDto) {
-    return {html:renderSimplifiedInvoiceHtml(await this.templatePreviewSource(dto))};
+  async previewTemplateHtml(dto:PreviewDocumentTemplateDto,user:User) {
+    return {html:renderSimplifiedInvoiceHtml(await this.templatePreviewSource(dto,user))};
   }
 
   async createTemplate(dto: CreateDocumentTemplateDto, user: User) {
@@ -148,13 +185,13 @@ export class OrderDocumentsService {
     if(metadata.showLogo!==undefined)config={...config,showLogo:metadata.showLogo};
     const issueDate=metadata.issueDate?new Date(metadata.issueDate):new Date(),dueDate=metadata.dueDate?new Date(metadata.dueDate):null;
     if(Number.isNaN(issueDate.getTime())||(dueDate&&(Number.isNaN(dueDate.getTime())||dueDate<issueDate)))throw new BadRequestException("Некорректная дата инвойса");
-    const dataSnapshot=invoiceTemplateSnapshot(order,config,template.language);
+    const { dataSnapshot, totalMinor } = await this.invoiceSnapshot(order,config,template.language,user);
     const prefixSetting=await this.prisma.appSetting.findUnique({where:{section_key:{section:"finance",key:"invoicePrefix"}}});
     const prefix=(typeof prefixSetting?.value==="string"?prefixSetting.value:"INV-YO").toUpperCase().replace(/[^A-Z0-9-]/g,"").replace(/-+$/g,"")||"INV-YO";
     // No Invoice or numbering reservation is created by preview. A UUID namespace
     // avoids cross-worker allocation races; Invoice.number remains UNIQUE in SQL.
     const number=`${prefix}-${issueDate.getUTCFullYear()}-${randomUUID().replace(/-/g,"").slice(0,12).toUpperCase()}`;
-    const invoice={number,orderId:order.id,language:template.language,currency:order.currency,issueDate:issueDate.toISOString(),dueDate:dueDate?.toISOString()??null,seller:config.seller,customer:{name:order.client.displayName,address:String(dataSnapshot.values["client.address"]||"")},items:dataSnapshot.items,notes:metadata.notes??null,totalMinor:order.priceMinor,templateKey:template.id,templateSnapshot:config,dataSnapshot:{...dataSnapshot,sourceInvoiceId:dto.sourceInvoiceId??null},documentOptions:{title:config.title,immutable:true,numberSource:"ORDER",displayNumber:order.number,templateName:template.name,templateRevision:config.revision,sourceInvoiceId:dto.sourceInvoiceId??null}};
+    const invoice={number,orderId:order.id,language:template.language,currency:dataSnapshot.currency,issueDate:issueDate.toISOString(),dueDate:dueDate?.toISOString()??null,seller:config.seller,customer:{name:String(dataSnapshot.values["client.name"]),address:String(dataSnapshot.values["client.address"]||"")},items:dataSnapshot.items,notes:metadata.notes??null,totalMinor,templateKey:template.id,templateSnapshot:config,dataSnapshot:{...dataSnapshot,sourceInvoiceId:dto.sourceInvoiceId??null},documentOptions:{title:config.title,immutable:true,numberSource:"ORDER",displayNumber:order.number,templateName:template.name,templateRevision:config.revision,sourceInvoiceId:dto.sourceInvoiceId??null}};
     const branding=config.showLogo?await resolveInvoiceBranding(this.prisma):{};
     const source={...invoice,number:invoiceDisplayNumber(invoice),title:config.title,issueDate,dueDate,...branding};
     const pdf=await this.renderInvoiceSnapshot(source),html=renderSimplifiedInvoiceHtml(source);
@@ -210,9 +247,10 @@ export class OrderDocumentsService {
       }
       if(Date.parse(preview.expiresAt)<=Date.now())throw new BadRequestException("Предпросмотр истёк; создайте новый");
       const frozen=preview.invoice;
-      const order=await tx.order.findFirst({where:{id:frozen.orderId,archivedAt:null},select:{id:true,clientId:true,number:true}});
+      const order=await tx.order.findFirst({where:{id:frozen.orderId,archivedAt:null},select:{id:true,clientId:true,number:true,currency:true}});
       if(!order)throw new NotFoundException("Заказ не найден");
       if(order.number!==invoiceDisplayNumber(frozen))throw new ConflictException("Номер заказа изменён; создайте новый предпросмотр");
+      if (order.currency !== invoiceAllocation(frozen).currency) throw new ConflictException("Валюта заказа изменилась; создайте новый предпросмотр");
       if (!await this.templateActive(frozen.templateKey, tx)) throw new BadRequestException("Шаблон больше не активен; выберите другой");
       await tx.$executeRawUnsafe("SELECT pg_advisory_xact_lock(hashtext('yoleotard-invoice-number'))");
       if(await tx.invoice.findUnique({where:{number:frozen.number}}))throw new ConflictException("Номер инвойса уже занят; создайте новый предпросмотр");
@@ -221,7 +259,7 @@ export class OrderDocumentsService {
       await tx.appSetting.update({where:{section_key:{section:"invoice-previews",key:dto.previewToken}},data:{value:{...preview,invoiceId:invoice.id} as unknown as Prisma.InputJsonValue}});
       await tx.appSetting.create({data:{section:"invoice-idempotency",key,value:{previewToken:dto.previewToken,invoiceId:invoice.id}}});
       await tx.activity.create({data:{clientId:order.clientId,orderId:order.id,type:"INVOICE_CREATED",summary:"Создан инвойс "+invoiceDisplayNumber(invoice),metadata:{invoiceId:invoice.id,sourceInvoiceId:frozen.documentOptions.sourceInvoiceId,templateKey:frozen.templateKey}}});
-      await tx.auditLog.create({data:{actorId:user.id,action:"CREATE",entityType:"Invoice",entityId:invoice.id,after:{number:invoice.number,orderId:order.id,templateKey:frozen.templateKey,templateRevision:frozen.documentOptions.templateRevision,sourceInvoiceId:frozen.documentOptions.sourceInvoiceId}}});
+      await tx.auditLog.create({data:{actorId:user.id,action:"CREATE",entityType:"Invoice",entityId:invoice.id,after:{number:invoice.number,orderId:order.id,currency:frozen.currency,totalMinor:frozen.totalMinor,templateKey:frozen.templateKey,templateRevision:frozen.documentOptions.templateRevision,sourceInvoiceId:frozen.documentOptions.sourceInvoiceId}}});
       return publicInvoice(invoice);
     },{timeout:20000});
   }

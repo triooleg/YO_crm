@@ -54,3 +54,42 @@ test('archives only the confirmed order attachment and updates the Files card', 
   expect(attempts).toBe(2);
   expect(unexpected).toEqual([]);
 });
+
+test('uploads selected order files once, retains successes and identifies a rejected file', async ({ page }) => {
+  const { order, unexpected, state } = await financeFixture(page);
+  const detail = Object.assign(order, { files: [] as Array<Record<string, unknown>> });
+  const attempts: string[] = [];
+  await page.route('**/api/orders/discount-order/files', route => {
+    const { name, mimeType, data } = route.request().postDataJSON();
+    expect(route.request().method()).toBe('POST');
+    expect(data).toMatch(/^data:image\/png;base64,/);
+    attempts.push(name);
+    if (name === 'second.png' && attempts.filter(file => file === name).length === 1) {
+      return route.fulfill({ status: 422, json: { message: 'QA: неверный файл' } });
+    }
+    const file = { id: name, name, path: name, mimeType, sizeBytes: 1, createdAt: order.createdAt, role: 'GENERAL' };
+    detail.files.push(file);
+    state.mutated = true;
+    return route.fulfill({ json: file });
+  });
+  await page.route('**/api/orders/files/*', route => route.fulfill({
+    contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>',
+  }));
+  await page.goto('/?section=orders&orderId=discount-order');
+  const card = page.locator('.orders-approved-card').filter({ has: page.getByRole('heading', { name: /^Файлы \(/ }) });
+  const photo = (name: string) => ({ name, mimeType: 'image/png', buffer: Buffer.from('photo') });
+  const picker = page.waitForEvent('filechooser');
+  await card.getByRole('button', { name: /Добавить файл/ }).click();
+  await (await picker).setFiles(['first.png', 'second.png', 'third.png'].map(photo));
+  await expect(card.getByRole('heading', { name: 'Файлы (2)' })).toBeVisible();
+  await expect(card.getByRole('alert')).toContainText('second.png');
+  expect(attempts).toEqual(['first.png', 'second.png', 'third.png']);
+  expect(state.detailReadsAfterMutation).toBe(1);
+
+  await card.locator('input[type="file"]').setInputFiles(photo('second.png'));
+  await expect(card.getByRole('heading', { name: 'Файлы (3)' })).toBeVisible();
+  await expect(card.getByRole('alert')).toHaveCount(0);
+  expect(attempts).toEqual(['first.png', 'second.png', 'third.png', 'second.png']);
+  expect(state.detailReadsAfterMutation).toBe(2);
+  expect(unexpected).toEqual([]);
+});

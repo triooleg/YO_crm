@@ -1,4 +1,4 @@
-﻿import { expect, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
 for (const { source, width, height, stale } of [
   { source: "FACEBOOK", width: 1920, height: 1080 },
@@ -58,19 +58,21 @@ for (const { source, width, height, stale } of [
       return route.fulfill({ json: [] });
     });
     await page.goto("/?section=inbox&clientId=website-buyer");
-    const channel = page.getByLabel("Канал ответа");
+    const channels = page.getByRole("group", { name: "Канал ответа", exact: true });
+    const emailChannel = channels.getByRole("button", { name: "E-mail / " + address, exact: true });
     if (source === "WEBSITE") {
       await expect(page.locator(".communications-mobile-active-channel")).toHaveText("E-mail");
       await page.getByRole("button", { name: "Действия чата", exact: true }).click();
     }
-    await expect(channel).toBeVisible();
-    await expect(channel.locator('option[value="EMAIL"]')).toContainText("E-mail");
+    await expect(emailChannel).toHaveAttribute("title", "E-mail / " + address);
     if (source === "FACEBOOK") {
-      await expect(channel).toHaveValue("FACEBOOK");
+      const facebookChannel = channels.getByRole("button", { name: "Facebook", exact: true });
+      await expect(facebookChannel).toHaveAttribute("aria-pressed", "true");
       await expect(page.getByText("Messenger history")).toBeVisible();
-      await channel.selectOption("EMAIL");
+      await emailChannel.click();
+      await expect(facebookChannel).toHaveAttribute("aria-pressed", "false");
     }
-    await expect(channel).toHaveValue("EMAIL");
+    await expect(emailChannel).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator(".communications-chat footer").getByText(address, { exact: false })).toBeVisible();
     expect(sends).toHaveLength(0);
     const content = "Synthetic first email";
@@ -130,3 +132,25 @@ for (const { source, width, height, stale } of [
     expect(errors).toEqual([]);
   });
 }
+
+test("a website buyer without a reply route keeps the source badge without a reply button", async ({ page }) => {
+  const client = {
+    id: "website-buyer", displayName: "Website Buyer", source: "WEBSITE",
+    preferredChannel: "WEBSITE", linkedChannels: [], conversations: [], orders: [],
+  };
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.route("**/api/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    const data = path === "/api/auth/me" ? { user: { id: "qa", role: "OWNER", displayName: "QA" } }
+      : path === "/api/communications" ? { items: [client], total: 1, hasMore: false }
+      : path === "/api/communications/website-buyer" ? { messages: [] }
+      : path === "/api/clients/website-buyer" ? { ...client, athletes: [], workTasks: [] }
+      : [];
+    return route.fulfill({ json: data });
+  });
+  await page.goto("/?section=inbox&clientId=website-buyer");
+  const header = page.locator(".communications-chat-header");
+  await expect(header.getByText(client.displayName, { exact: true })).toBeVisible();
+  await expect(header.locator(".communications-chat-badges .is-channel")).toBeVisible();
+  await expect(header.getByRole("group", { name: "Канал ответа", exact: true })).toHaveCount(0);
+});

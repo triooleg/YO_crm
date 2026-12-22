@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {loadTargetModule} from './overview-target-loader.mjs';
 const {PGlite}=createRequire(new URL('../../../packages/database/package.json',import.meta.url))('@electric-sql/pglite');
-const {latestInboxMessageIds}=loadTargetModule('communications/inbox-message-window.ts');
+const {lastInstagramDirectMessageAt,latestInboxMessageIds}=loadTargetModule('communications/inbox-message-window.ts');
 test('последний отправленный старый черновик входит в окно после 300 новых сообщений',async()=>{
   const db=new PGlite();
   try{
@@ -58,4 +58,37 @@ test('two dialogues retain A99 before A100=B0 across the 300-message boundary',a
     const rows=await latestInboxMessageIds({$queryRaw:async sql=>(await db.query(sql.text,sql.values)).rows},{clientId:'client'});
     assert.equal(rows.length,300);assert.equal(rows[0].id,'merged-Y');assert.equal(rows[1].id,'known-X');assert.equal(rows.at(-1).id,'reverse-998');
   }finally{await db.close();}
+});
+
+test('Instagram window evidence survives the shared history limit and matches the scoped Direct account', async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`CREATE TABLE "Conversation" ("id" text, "clientId" text, "channel" text, "externalId" text, "archivedAt" timestamp);
+      INSERT INTO "Conversation" VALUES ('ig','buyer','INSTAGRAM','12:34',NULL);
+      CREATE TABLE "Message" ("conversationId" text, direction text, status text, "createdAt" timestamp,
+      "receivedAt" timestamp, "messageType" text, metadata jsonb, "rawPayload" jsonb);
+      INSERT INTO "Message" VALUES
+        ('ig','INBOUND','RECEIVED','2026-12-08 10:00',NULL,'text',NULL,'{"originalTimestamp":"2026-12-08T10:00:00.000Z","provider":"META","receiverId":"12","externalSenderId":"34"}'),
+        ('ig','INBOUND','RECEIVED','2026-12-08 08:00','2026-12-09 10:05','media_share','{"engagement":{"replyMode":"DIRECT_MESSAGE"}}','{"originalTimestamp":"2026-12-09T10:00:00.000Z","provider":"META","receiverId":"12","externalSenderId":"34"}'),
+        ('ig','INBOUND','RECEIVED','2026-12-10 10:00',NULL,'social_mention',NULL,'{"originalTimestamp":"2026-12-10T10:00:00.000Z","provider":"META","receiverId":"12","externalSenderId":"34"}'),
+        ('ig','INBOUND','RECEIVED','2026-12-10 10:00',NULL,'text',NULL,'{"originalTimestamp":"2026-12-10T10:00:00.000Z","provider":"META","receiverId":"99","externalSenderId":"34"}'),
+        ('ig','INBOUND','RECEIVED','2026-12-10 10:00',NULL,'text',NULL,'{"originalTimestamp":"2026-12-10T10:00:00.000Z","provider":"META","receiverId":"12","externalSenderId":"50"}'),
+        ('ig','INBOUND','RECEIVED','2026-12-10 10:00',NULL,'text','{"deletion":{"deletedAt":"2026-12-10"}}','{"originalTimestamp":"2026-12-10T10:00:00.000Z","provider":"META","receiverId":"12","externalSenderId":"34"}'),
+        ('ig','INBOUND','RECEIVED','2026-12-11 10:00',NULL,'text',NULL,'{"originalTimestamp":null,"provider":"META","receiverId":"12","externalSenderId":"34"}'),
+        ('ig','INBOUND','RECEIVED','2026-12-12 10:00',NULL,'text',NULL,'{"originalTimestamp":"2026-12-12T10:00:00.000Z","provider":"META","receiverId":"12","externalSenderId":"34","directReplyRecipientId":"99"}'),
+        ('ig','INBOUND','RECEIVED','2026-12-12 10:01',NULL,'text',NULL,'{"originalTimestamp":"2026-12-12T10:01:00.000Z","provider":"META","receiverId":"12","externalSenderId":"34","directReplyRecipientId":null}'),
+        ('ig','INBOUND','RECEIVED','2026-12-12 10:02',NULL,'story_mention',NULL,'{"originalTimestamp":"2026-12-12T10:02:00.000Z","provider":"META","receiverId":"12","externalSenderId":"34","directReplyRecipientId":"12"}'),
+        ('ig','INBOUND','RECEIVED','2026-12-12 10:03',NULL,'media_share','{"attachmentTypes":["media_share","story_mention"],"engagement":{"kind":"share"}}','{"originalTimestamp":"2026-12-12T10:03:00.000Z","provider":"META","receiverId":"12","externalSenderId":"34","directReplyRecipientId":"12"}'),
+        ('ig','INBOUND','RECEIVED','2026-12-12 10:04',NULL,'media_share','{"attachmentTypes":["story_mention","media_share"],"engagement":{"kind":"mention"}}','{"originalTimestamp":"2026-12-12T10:04:00.000Z","provider":"META","receiverId":"12","externalSenderId":"34","directReplyRecipientId":"12"}');
+      INSERT INTO "Message" SELECT 'ig','OUTBOUND','SENT','2026-12-10',NULL,'text',NULL,NULL FROM generate_series(1,301);`);
+    const port = { $queryRaw: async sql => (await db.query(sql.text, sql.values)).rows };
+    const latest = await lastInstagramDirectMessageAt(port, 'ig', 'buyer', '12:34');
+    assert.equal(latest?.toISOString(), '2026-12-09T10:00:00.000Z');
+    assert.equal(await lastInstagramDirectMessageAt(port, 'ig', 'buyer', '12:35'), null);
+    assert.equal(await lastInstagramDirectMessageAt(port, 'ig', 'buyer', '34'), null);
+    await db.exec("UPDATE \"Conversation\" SET \"clientId\" = 'other' WHERE id = 'ig'");
+    assert.equal(await lastInstagramDirectMessageAt(port, 'ig', 'buyer', '12:34'), null);
+  } finally {
+    await db.close();
+  }
 });

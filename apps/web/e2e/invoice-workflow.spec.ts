@@ -6,23 +6,24 @@ const { loadTargetModule } = require('./website-sales-model-loader.cjs');
 const { buildOrderListPage } = loadTargetModule('orders/order-list-read-model.ts');
 test.beforeAll(() => { execFileSync(process.execPath, ['scripts/invoice-simplification-evidence.mjs'], { cwd: resolve(process.cwd(), '../..'), timeout: 30000 }); });
 
-async function fixture(page: Page, role = 'OWNER') {
+async function fixture(page: Page, role = 'OWNER', orderSource?: string, invoiceCurrency = 'EUR') {
+  const documentFixture = 'invoice-simplification-' + (invoiceCurrency === 'USD' ? 'usd' : 'en');
   const writes: { path: string; body: any }[] = [];
-  const config = { title: 'INVOICE', fieldKeys: ['client.name', 'table.items', 'finance.total'], showLogo: true, seller: { name: 'QA Atelier', address: 'QA address' }, payment: { receiver: '', iban: '', bic: '', instructions: '' }, isDefault: true, currency: 'EUR', purpose: 'SEPA', revision: 2 };
-  const order: any = { id: 'invoice-order', number: 'YO-671', currency: 'EUR', type: 'CUSTOM_ORDER', priceMinor: 40000, depositRequiredMinor: 20000, paymentStatus: 'PAID', productionStatus: 'NOT_SCHEDULED', shippingStatus: 'NOT_READY', salesStatus: 'NEW_LEAD', createdAt: '2026-10-01T12:00:00Z', client: { id: 'qa-client', displayName: 'QA Клиент', source: 'FACEBOOK', country: 'Canada' }, payments: [], activities: [], documents: [], invoices: [], items: [{ id: 'qa-design', name: 'custom leotard', quantity: 2, priceMinor: 20000, instances: [] }] };
+  const config = { title: 'INVOICE', fieldKeys: ['client.name', 'table.items', 'finance.total'], showLogo: true, seller: { name: 'QA Atelier', address: 'QA address' }, payment: { receiver: '', iban: '', bic: '', instructions: '' }, isDefault: true, currency: invoiceCurrency, purpose: 'SEPA', revision: 2 };
+  const order: any = { id: 'invoice-order', number: 'YO-671', orderSource, currency: 'EUR', type: 'CUSTOM_ORDER', priceMinor: 40000, depositRequiredMinor: 20000, paymentStatus: 'PAID', productionStatus: 'NOT_SCHEDULED', shippingStatus: 'NOT_READY', salesStatus: 'NEW_LEAD', createdAt: '2026-10-01T12:00:00Z', client: { id: 'qa-client', displayName: 'QA Клиент', source: 'FACEBOOK', country: 'Canada' }, payments: [], activities: [], documents: [], invoices: [], items: [{ id: 'qa-design', name: 'custom leotard', quantity: 2, priceMinor: 20000, instances: [] }] };
   await page.route('**/api/**', async route => {
     const r = route.request(), u = new URL(r.url()), p = u.pathname;
     if (p.endsWith('/website-notification/read')) return route.fulfill({ json: { acknowledged: true } });
     if (r.method() !== 'GET') {
       writes.push({ path: p, body: r.postDataJSON() });
-      if (p === '/api/finance/invoice-previews') return route.fulfill({ json: { previewToken: 'qa-preview', number: 'YO-671', currency: 'EUR', totalMinor: 40000, language: 'en', templateName: 'Invoice SEPA · English', templateRevision: 2, issueDate: '2026-10-26T12:00:00Z', html: readFileSync(resolve(process.cwd(), '../../output/pdf/invoice-simplification-en.html'), 'utf8') } });
-      if (p === '/api/finance/invoices/from-template') { const ordinal = order.invoices.length; const saved = { id: ordinal ? `saved-invoice-${ordinal + 1}` : 'saved-invoice', number: order.number, status: 'ISSUED', language: 'en', currency: 'EUR', totalMinor: 40000, issueDate: '2026-10-26T12:00:00Z', templateKey: 'qa-template', documentOptions: { templateName: 'Invoice SEPA · English', templateRevision: 2, immutable: true } }; order.invoices.push(saved); return route.fulfill({ json: saved }); }
+      if (p === '/api/finance/invoice-previews') return route.fulfill({ json: { previewToken: 'qa-preview', number: 'YO-671', currency: invoiceCurrency, totalMinor: invoiceCurrency === 'USD' ? 45000 : 40000, language: 'en', templateName: 'Invoice SEPA · English', templateRevision: 2, issueDate: '2026-10-26T12:00:00Z', html: readFileSync(resolve(process.cwd(), `../../output/pdf/${documentFixture}.html`), 'utf8') } });
+      if (p === '/api/finance/invoices/from-template') { const ordinal = order.invoices.length; const saved = { id: ordinal ? `saved-invoice-${ordinal + 1}` : 'saved-invoice', number: order.number, status: 'ISSUED', language: 'en', currency: invoiceCurrency, totalMinor: invoiceCurrency === 'USD' ? 45000 : 40000, issueDate: '2026-10-26T12:00:00Z', templateKey: 'qa-template', documentOptions: { templateName: 'Invoice SEPA · English', templateRevision: 2, immutable: true } }; order.invoices.push(saved); return route.fulfill({ json: saved }); }
       if (p.endsWith('/archive')) { order.invoices = []; return route.fulfill({ json: { id: 'saved-invoice' } }); }
       if (p === '/api/finance/invoices/saved-invoice' && r.method() === 'PATCH') { const status = r.postDataJSON().status; if (status === 'PAID') return route.fulfill({ status: 400, json: { message: 'Недостаточно распределённой оплаты' } }); const saved = order.invoices.find((item: any) => item.id === 'saved-invoice'); saved.status = status; return route.fulfill({ json: saved }); }
       return route.fulfill({ status: 400, json: { message: 'Unexpected mutation' } });
     }
-    if (p.endsWith('/document')) return route.fulfill({ contentType: 'application/pdf', body: readFileSync(resolve(process.cwd(), '../../output/pdf/invoice-simplification-en.pdf')) });
-    if (p.endsWith('/preview')) return route.fulfill({ json: { html: readFileSync(resolve(process.cwd(), '../../output/pdf/invoice-simplification-en.html'), 'utf8') } });
+    if (p.endsWith('/document')) return route.fulfill({ contentType: 'application/pdf', body: readFileSync(resolve(process.cwd(), `../../output/pdf/${documentFixture}.pdf`)) });
+    if (p.endsWith('/preview')) return route.fulfill({ json: { html: readFileSync(resolve(process.cwd(), `../../output/pdf/${documentFixture}.html`), 'utf8') } });
     if (p === '/api/finance/document-fields/invoice-order') return route.fulfill({ json: { definitions: [], snapshot: { items: [{ description: 'custom leotard', quantity: 2, amountMinor: 20000 }] } } });
     return route.fulfill({ json: p === '/api/auth/me' ? { user: { role, displayName: 'QA Owner' } } : p === '/api/branding' ? {} : p === '/api/communications/unread-count' ? { unreadCount: 0 } : p === '/api/orders' ? buildOrderListPage([order], Object.fromEntries(u.searchParams), new Date('2026-10-26T12:00:00Z')) : p === '/api/orders/invoice-order' ? order : p === '/api/finance/document-templates' ? [{ id: 'qa-template', name: 'Invoice SEPA · English', kind: 'INVOICE', language: 'en', active: true, builtIn: false, config }, { id: 'inactive', name: 'Archived invoice', kind: 'INVOICE', active: false, config }, { id: 'customer-card', name: 'Customer card', kind: 'CUSTOMER_CARD', language: 'ru', active: true, config }] : [] });
   });
@@ -30,6 +31,15 @@ async function fixture(page: Page, role = 'OWNER') {
   await page.getByRole('tab', { name: 'Финансы', exact: true }).click();
   return { writes, order };
 }
+
+test('the order header and basic information show the same saved order source', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await fixture(page, 'OWNER', 'WHATSAPP');
+  await expect(page.locator('.orders-order-source-editor')).toHaveText('WhatsApp');
+  await page.getByRole('tab', { name: 'Детали', exact: true }).click();
+  const source = page.locator('.orders-approved-field').filter({ has: page.getByText('Источник заказа', { exact: true }) });
+  await expect(source.locator('strong')).toHaveText('WhatsApp');
+});
 
 for (const width of [1920, 1366, 390]) test(`invoice requires only template selection before preview at ${width}`, async ({ page }, info) => {
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
@@ -221,4 +231,20 @@ test('unavailable CRM logo displays a localized actionable error without saving 
   await expect(alert).toContainText('Повторно загрузите логотип в настройках оформления');
   await expect(alert).not.toContainText('INVOICE_LOGO_UNAVAILABLE');
   expect(writes.filter(w=>w.path.endsWith('/from-template'))).toHaveLength(0);
+});
+
+test('USD invoice template remains selectable for a EUR order', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { writes } = await fixture(page, 'OWNER', undefined, 'USD');
+  await page.getByRole('button', { name: 'Создать инвойс', exact: true }).click();
+  const picker = page.getByRole('dialog', { name: 'Создать инвойс', exact: true });
+  await expect(picker.getByText('Суммы будут пересчитаны по курсу CRM')).toBeVisible();
+  await picker.getByRole('button', { name: /Invoice SEPA.*USD/ }).click();
+  const preview = page.getByRole('dialog', { name: 'Предпросмотр инвойса', exact: true });
+  await expect(preview.locator('.invoice-document-meta')).toContainText(/450[,.]00/);
+  const rendered = page.frameLocator('iframe[title="Документ инвойса"]');
+  await expect(rendered.locator('.detail.total')).toContainText('$450.00');
+  await preview.getByRole('button', { name: 'Сохранить в заказ', exact: true }).click();
+  await expect(page.locator('.order-invoice-documents')).toContainText('USD');
+  expect(writes[0]?.body).toMatchObject({ orderId: 'invoice-order', templateKey: 'qa-template' });
 });

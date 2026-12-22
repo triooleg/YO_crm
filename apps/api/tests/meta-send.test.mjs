@@ -222,6 +222,11 @@ test("Meta send converts provider errors into safe actionable reasons", () => {
     reason: "REPLY_WINDOW_CLOSED",
   });
   assert.equal(metaSendFailure({ code: 10, error_subcode: 2018278 }).reason, "REPLY_WINDOW_CLOSED");
+  assert.deepEqual(JSON.parse(JSON.stringify(metaSendFailure({ code: 10, error_subcode: 2534022 }))), {
+    code: 10,
+    subcode: 2534022,
+    reason: "REPLY_WINDOW_CLOSED",
+  });
   assert.deepEqual(JSON.parse(JSON.stringify(metaSendFailure({ code: 10, error_subcode: 2018300 }))), {
     code: 10,
     subcode: 2018300,

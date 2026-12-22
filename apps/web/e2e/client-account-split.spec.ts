@@ -26,14 +26,24 @@ async function expectSplitUnavailable(page: Page) {
   await page.keyboard.press("Escape");
 }
 
+function replyChannels(page: Page) {
+  return page.getByRole("group", { name: ui.replyChannel, exact: true });
+}
+
+function whatsAppChannel(page: Page) {
+  return replyChannels(page).getByRole("button", { name: "WhatsApp / Mel Fordham", exact: true });
+}
+
 async function expectOnlyInstagramChannel(page: Page) {
-  const header = page.locator(".communications-chat-header");
-  await expect(header.getByRole("combobox", { name: ui.replyChannel, exact: true })).toHaveCount(0);
   await revealMobileChatActions(page);
-  const badge = header.locator(".communications-chat-badges .is-channel");
-  await expect(badge).toHaveCount(1);
-  await expect(badge).toBeVisible();
-  await expect(badge).toHaveAttribute("title", "Instagram / @yolanda_yao");
+  const channels = replyChannels(page);
+  await expect(channels.getByRole("button")).toHaveCount(1);
+  const instagram = channels.getByRole("button", { name: "Instagram / @yolanda_yao", exact: true });
+  await expect(instagram).toBeVisible();
+  await expect(instagram).toHaveAttribute("aria-pressed", "true");
+  await expect(instagram.locator("svg")).toBeVisible();
+  await expect(page.locator(".communications-reply-channel-caption")).toHaveText(ui.replyChannel);
+  await expect(page.locator(".communications-chat-header .communications-chat-badges .is-channel")).toHaveCount(0);
 }
 
 async function mockMergedClient(page:Page,{splitFailure,secondClient=false,initialSecondClient=false,postSplitDelayMs=0,postSplitListFailure=false,detailMessage=false,nestedChain=false,delayedDraftMs=0,delayedAsyncMs=0}:{splitFailure?:string;secondClient?:boolean;initialSecondClient?:boolean;postSplitDelayMs?:number;postSplitListFailure?:boolean;detailMessage?:boolean;nestedChain?:boolean;delayedDraftMs?:number;delayedAsyncMs?:number}={}){
@@ -77,12 +87,12 @@ for(const viewport of [{name:"desktop",width:1920,height:1080},{name:"laptop",wi
     await page.goto("/?section=inbox");
     await expect(page.locator(".communications-chat-client")).toContainText("Yolanda Yao");
     await revealMobileChatActions(page);
-    const channelSelector=page.getByRole("combobox",{name:ui.replyChannel,exact:true});
+    const channelSelector = replyChannels(page);
     await expect(channelSelector).toBeVisible();
-    await expect(channelSelector.locator("option")).toHaveCount(2);
-    await expect(channelSelector.locator('option[value="WHATSAPP"]')).toContainText("WhatsApp / Mel Fordham");
-    await expect(channelSelector.locator('option[value="INSTAGRAM"]')).toContainText("Instagram / @yolanda_yao");
-    await expect(channelSelector).toHaveValue("INSTAGRAM");
+    await expect(channelSelector.getByRole("button")).toHaveCount(2);
+    await expect(whatsAppChannel(page)).toHaveAttribute("aria-pressed", "false");
+    await expect(channelSelector.getByRole("button", { name: "Instagram / @yolanda_yao", exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
     const channelSelectorBox=await channelSelector.boundingBox();
     if(!channelSelectorBox)throw new Error("Reply channel selector has no bounds");
     expect(channelSelectorBox.x).toBeGreaterThanOrEqual(0);
@@ -124,13 +134,11 @@ test("ошибка разделения остаётся видимой и до�
 test("активный канал отделяемого аккаунта заменяется выжившим каналом и composer очищается",async({page})=>{
   const state=await mockMergedClient(page);
   await page.goto("/?section=inbox");
-  const channelSelector=page.locator(".communications-chat-header select");
-  await channelSelector.selectOption("WHATSAPP");
+  await whatsAppChannel(page).click();
   const composer=page.locator(".communications-compose textarea");
   await composer.fill("Черновик для отделяемого WhatsApp");
   await openSplitDialog(page);
   await page.getByRole("dialog",{name:"Разделить аккаунты"}).getByRole("button",{name:"Разделить",exact:true}).click();
-  await expect(channelSelector).toBeHidden();
   await expectOnlyInstagramChannel(page);
   await expect(composer).toHaveValue("");
   expect(state.detailRequests()).toBeGreaterThanOrEqual(2);
@@ -152,7 +160,7 @@ test("разделение снимает фильтр удалённого ка
   await page.clock.runFor(250);
   await filteredList;
   await filteredDetail;
-  await page.locator(".communications-chat-header select").selectOption("WHATSAPP");
+  await whatsAppChannel(page).click();
   const composer=page.locator(".communications-compose textarea");
   await composer.fill("Не должен сохраниться после разделения");
   await page.locator('.communications-attach input[type="file"]').setInputFiles({name:"proof.png",mimeType:"image/png",buffer:Buffer.from([137,80,78,71,13,10,26,10])});
@@ -174,7 +182,7 @@ test("успешное разделение очищает удалённый к
   await mockMergedClient(page,{postSplitListFailure:true,detailMessage:true});
   await page.goto("/?section=inbox");
   await expect(page.getByText("Старое сообщение WhatsApp")).toBeVisible();
-  await page.locator(".communications-chat-header select").selectOption("WHATSAPP");
+  await whatsAppChannel(page).click();
   const composer=page.locator(".communications-compose textarea");await composer.fill("Локальный текст");
   await openSplitDialog(page);
   await page.getByRole("dialog",{name:"Разделить аккаунты"}).getByRole("button",{name:"Разделить",exact:true}).click();
@@ -273,11 +281,11 @@ test("быстрая смена канала сохраняет AI provenance в
   await page.getByRole("button",{name:"Подготовить перевод"}).click();
   await page.getByRole("button",{name:"Вставить в чат"}).click();
 
-  await page.locator(".communications-chat-header select").selectOption("WHATSAPP");
+  await whatsAppChannel(page).click();
 
   await expect.poll(()=>state.draftWrites()).toBe(1);
   expect(state.draftBodies()).toContainEqual({content:"Поздний AI текст",channel:"INSTAGRAM",aiRunId:"ai-run-switch"});
-  await expect(page.locator(".communications-chat-header select")).toHaveValue("WHATSAPP");
+  await expect(whatsAppChannel(page)).toHaveAttribute("aria-pressed", "true");
 });
 
 test("поздние translation summary и AI ответы не возвращаются после разделения",async({page})=>{

@@ -99,6 +99,51 @@ test('очищенный черновик не возвращается посл
  await expect(editor).toHaveValue('');
 });
 
+for (const width of [1366, 390]) {
+ test(`старый черновик удаляется из редактора и не используется при новой отправке ${width}`, async ({page}) => {
+  await page.setViewportSize({width, height: 844});
+  await setup(page);
+  let draft = {id:'old-draft',status:'DRAFT',direction:'OUTBOUND',channel:'CHATWOOT',createdAt:'2026-10-14T12:00:00Z',content:'Старый черновик',metadata:{composerDraftKey:'old-key'}};
+  let deleted = false;
+  const sends: Array<{draftMessageId?: string; content: string}> = [];
+  await page.route('**/api/communications/contact-0/drafts/**', route => {
+   const body=route.request().postDataJSON();
+   const key=new URL(route.request().url()).pathname.split('/').at(-1)!;
+   draft={...draft,id:deleted?'new-draft':'old-draft',content:body.content,metadata:{composerDraftKey:key}};
+   return route.fulfill({json:draft});
+  });
+  await page.route('**/api/communications/messages/old-draft/discard-draft', route => {
+   expect(route.request().postDataJSON()).toEqual({});
+   deleted=true;
+   return route.fulfill({json:{id:'old-draft',deleted:true}});
+  });
+  await page.route('**/api/communications/contact-0/messages', route => {
+   sends.push(route.request().postDataJSON());
+   return route.fulfill({json:{...draft,status:'SENT'}});
+  });
+  await page.route('**/api/communications/contact-0', route => route.fulfill({json:{messages:deleted&&draft.id==='old-draft'?[]:[draft]}}));
+  await page.goto('/?section=inbox');
+  const editor=page.locator('.communications-compose textarea');
+  await expect(editor).toHaveValue('Старый черновик');
+  const remove=page.getByRole('button',{name:'Удалить черновик',exact:true});
+  await remove.click();
+  const dialog=page.getByRole('dialog',{name:'Удалить черновик',exact:true});
+  await dialog.getByRole('button',{name:'Отмена',exact:true}).click();
+  expect(deleted).toBe(false);
+  await expect(editor).toHaveValue('Старый черновик');
+  await remove.click();
+  await dialog.getByRole('button',{name:'Удалить черновик',exact:true}).click();
+  await expect(editor).toHaveValue('');
+  await expect(dialog).toHaveCount(0);
+  await page.reload();
+  await expect(editor).toHaveValue('');
+  await editor.fill('Новый ответ');
+  await expect(page.getByText('Черновик сохранён',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Отправить',exact:true}).click();
+  await expect.poll(()=>sends).toEqual([expect.objectContaining({draftMessageId:'new-draft',content:'Новый ответ'})]);
+ });
+}
+
 test('ошибка страницы сохраняет строки и допускает повтор без сброса offset',async({page})=>{
  const requests=await setup(page,{fail:true});await page.goto('/?section=inbox');const rows=page.locator('.communications-client-list>button');await expect(rows).toHaveCount(15);
  await scrollEnd(page);const retry=page.locator('.communications-client-pagination').getByRole('button',{name:'Повторить',exact:true});await expect(retry).toBeVisible();await expect(rows).toHaveCount(15);

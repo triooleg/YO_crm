@@ -202,7 +202,7 @@ type TabCallbacks = {
   onEdit: () => void;
   onAddDesign: () => void;
   onEditItem: (itemId: string) => void;
-  onUploadFile: (file: File) => Promise<void>;
+  onUploadFile: (selection: File | File[]) => Promise<void>;
   onArchiveFile?: (fileId: string) => Promise<void>;
   onImage: (itemId: string | undefined, expectedModelImagePath: string | null, file: File) => Promise<void>;
   onProductionStatus: (value: string) => void;
@@ -882,6 +882,7 @@ function OrderImageEditor({ item, order, onImage }: { item: ExpandedOrderItem; o
 
 function OrderFilesCard({ order, onUpload, onArchive, className }: { order: ExpandedOrderView; onUpload: TabCallbacks["onUploadFile"]; onArchive?: TabCallbacks["onArchiveFile"]; className?: string }) {
   const input = useRef<HTMLInputElement>(null);
+  const uploadPending = useRef(false);
   const uploadButton = useRef<HTMLButtonElement>(null);
   const archiveTrigger = useRef<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState(false);
@@ -899,7 +900,20 @@ function OrderFilesCard({ order, onUpload, onArchive, className }: { order: Expa
     else uploadButton.current?.focus();
   }, [archiveTarget]);
 
-  async function select(file?: File) { if (!file || busy) return; setBusy(true); setError(""); try { await onUpload(file); } catch (reason) { setError((reason as Error).message); } finally { setBusy(false); if (input.current) input.current.value = ""; } }
+  async function select(files: File[]) {
+    if (!files.length || uploadPending.current) return;
+    uploadPending.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await onUpload(files);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : ui.error);
+    } finally {
+      uploadPending.current = false;
+      setBusy(false);
+    }
+  }
 
   async function archiveFile() {
     if (!archiveTarget || !onArchive || archiving) return;
@@ -915,7 +929,11 @@ function OrderFilesCard({ order, onUpload, onArchive, className }: { order: Expa
     }
   }
 
-  return <TabCard className={className} title={`${ui.files} (${files.length})`} action={<><input ref={input} hidden type="file" accept="image/jpeg,image/png,image/webp,application/pdf,.docx,.xlsx,text/plain,.ai,application/postscript" onChange={(event) => void select(event.currentTarget.files?.[0])} /><CrmButton ref={uploadButton} tone="secondary" size="compact-xs" loading={busy} onClick={() => input.current?.click()}>＋ {ui.addFile}</CrmButton></>}>
+  return <TabCard className={className} title={`${ui.files} (${files.length})`} action={<><input ref={input} hidden type="file" multiple accept="image/jpeg,image/png,image/webp,application/pdf,.docx,.xlsx,text/plain,.ai,application/postscript" onChange={(event) => {
+    const selected = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = "";
+    void select(selected);
+  }} /><CrmButton ref={uploadButton} tone="secondary" size="compact-xs" loading={busy} onClick={() => input.current?.click()}>＋ {ui.addOrderFiles}</CrmButton></>}>
     {files.length ? <div className="orders-approved-files">{files.map((file) => {
       const url = `/api/orders/files/${file.path}`;
       return <div className="orders-approved-file" key={file.id}>
