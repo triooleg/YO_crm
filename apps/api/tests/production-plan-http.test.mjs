@@ -97,7 +97,11 @@ test('production plan HTTP filters inactive orders, returns fresh safe data, and
     items: [item('active-item'), item('archived-item', { archivedAt: new Date(), quantity: 99, modelImagePath: 'def.png' })],
     files: [
       { id: 'design-file', orderItemId: 'active-item', archivedAt: null, role: 'DESIGN_BACK', path: 'a'.repeat(36) + '.png', mimeType: 'image/png', noteId: null },
-      { id: 'general-file', orderItemId: null, archivedAt: null, role: 'GENERAL', path: 'a'.repeat(36) + '.png', mimeType: 'image/png', noteId: null },
+      { id: 'general-file', orderItemId: null, archivedAt: null, role: 'GENERAL', path: 'b'.repeat(36) + '.png', mimeType: 'image/png', noteId: null },
+      { id: 'item-general-photo', orderItemId: 'active-item', archivedAt: null, role: 'GENERAL', path: 'f'.repeat(36) + '.png', mimeType: 'image/png', noteId: null },
+      { id: 'document-file', orderItemId: null, archivedAt: null, role: 'GENERAL', path: 'c'.repeat(36) + '.pdf', mimeType: 'application/pdf', noteId: null },
+      { id: 'note-photo', orderItemId: null, archivedAt: null, role: 'NOTE_ATTACHMENT', path: 'd'.repeat(36) + '.png', mimeType: 'image/png', noteId: 'private-note' },
+      { id: 'archived-photo', orderItemId: null, archivedAt: new Date(), role: 'GENERAL', path: 'e'.repeat(36) + '.png', mimeType: 'image/png', noteId: null },
     ],
   });
   const split = order('split', {
@@ -128,6 +132,17 @@ test('production plan HTTP filters inactive orders, returns fresh safe data, and
     order('archived', { archivedAt: new Date() }), order('completed', { salesStatus: 'COMPLETED' }),
     order('cancelled', { salesStatus: 'CANCELLED' }), order('cancelled-production', { productionStatus: 'CANCELLED' }),
     order('cancelled-option', { salesStatusOption: { baseStatus: 'CANCELLED' }, items: [item('cancelled-option-item')] }),
+    order('reserved', {
+      salesStatus: 'NEW_LEAD',
+      salesStatusOption: { id: 'custom-reserved', baseStatus: 'NEW_LEAD', label: ' Зарезервировано ' },
+      items: [item('reserved-item')],
+    }),
+    order('manual-booking', {
+      salesStatus: 'NEW_LEAD',
+      salesStatusOption: { id: 'manual-booking', baseStatus: 'NEW_LEAD', label: 'Бронь' },
+      items: [item('booking-item')],
+    }),
+    order('new-order', { salesStatus: 'NEW_LEAD' }),
     order('cancelled-items', { items: [item('cancelled-item', { productionStatus: 'CANCELLED' })] }),
     order('cancelled-instances', {
       items: [item('cancelled-instances-item', { instances: [{ id: 'cancelled-piece', archivedAt: null, productionStatus: 'CANCELLED' }] })],
@@ -167,7 +182,9 @@ test('production plan HTTP filters inactive orders, returns fresh safe data, and
   await mkdir(join(uploads, 'order-models'));
   await mkdir(join(uploads, 'order-files'));
   for (const name of ['abc.png', 'def.png']) await writeFile(join(uploads, 'order-models', name), png);
-  await writeFile(join(uploads, 'order-files', 'a'.repeat(36) + '.png'), png);
+  for (const file of ['a', 'b', 'd', 'e', 'f']) {
+    await writeFile(join(uploads, 'order-files', file.repeat(36) + '.png'), png);
+  }
 
   const app = await NestFactory.create(TestModule, { logger: false, abortOnError: false });
   t.after(() => app.close());
@@ -191,7 +208,7 @@ test('production plan HTTP filters inactive orders, returns fresh safe data, and
     assert.equal(response.headers.get('cache-control'), 'private, no-store');
     const payload = await response.json();
     assert.deepEqual(Object.keys(payload), ['orders']);
-    assert.deepEqual(payload.orders.map(row => row.id).sort(), ['27-014', 'label', 'lost', 'old-active', 'returned', 'split'].sort());
+    assert.deepEqual(payload.orders.map(row => row.id).sort(), ['27-014', 'label', 'lost', 'new-order', 'old-active', 'returned', 'split'].sort());
     assert.deepEqual(payload.orders.map(row => Object.keys(row)), payload.orders.map(() => ['id', 'name', 'sport', 'qty', 'finish', 'ship', 'country', 'status', 'images']));
     assert.doesNotMatch(JSON.stringify(payload), /private|internal-ready.*legacy-web|www\.yoleotard/i);
   }
@@ -208,7 +225,8 @@ test('production plan HTTP filters inactive orders, returns fresh safe data, and
   assert.equal(orders.find(candidate => candidate.id === 'split').status, 'partial');
   assert.equal(orders.find(candidate => candidate.id === 'lost').status, 'lost');
   assert.equal(orders.find(candidate => candidate.id === 'returned').status, 'returned');
-  assert.equal(row.images.length, 2);
+  assert.equal(row.images.length, 3);
+  assert.ok(row.images.some(image => image.url.endsWith('/file/general-file')));
   for (const image of row.images) {
     assert.deepEqual(Object.keys(image), ['url', 'alt']);
     for (const [role, expected] of [[undefined, 401], ['ACCOUNTANT', 403]]) {
@@ -228,9 +246,11 @@ test('production plan HTTP filters inactive orders, returns fresh safe data, and
 
   const model = row.images[0].url;
   const file = row.images[1].url;
+  const generalPhoto = row.images.find(image => image.url.endsWith('/file/general-file')).url;
   for (const [orderId, designId] of [
     ['cancelled-option', 'cancelled-option-item'], ['cancelled-items', 'cancelled-item'],
     ['cancelled-instances', 'cancelled-instances-item'],
+    ['reserved', 'reserved-item'], ['manual-booking', 'booking-item'],
     ['website-type', 'website-item'], ['website-legacy', 'legacy-item'], ['external', 'external-design'],
   ]) {
     assert.equal((await get(basePath + '/' + orderId + '/images/item/' + designId, 'VIEWER')).status, 404);
@@ -238,10 +258,16 @@ test('production plan HTTP filters inactive orders, returns fresh safe data, and
   ready.salesStatusOption = { baseStatus: 'CANCELLED' };
   assert.equal((await get(model, 'VIEWER')).status, 404);
   assert.equal((await get(file, 'VIEWER')).status, 404);
+  ready.salesStatusOption = { id: 'imported-booking', baseStatus: 'NEW_LEAD', label: 'Бронирование' };
+  assert.equal((await get(model, 'VIEWER')).status, 404);
+  assert.equal((await get(generalPhoto, 'VIEWER')).status, 404);
+  assert.ok(!(await (await get(basePath, 'VIEWER')).json()).orders.some(candidate => candidate.id === '27-014'));
   ready.salesStatusOption = { baseStatus: 'READY_TO_SHIP' };
   assert.equal((await get(model.replace('internal-ready', 'split'), 'VIEWER')).status, 404);
   assert.equal((await get(model.replace('active-item', 'archived-item'), 'VIEWER')).status, 404);
-  assert.equal((await get(file.replace('design-file', 'general-file'), 'VIEWER')).status, 404);
+  for (const excludedFile of ['item-general-photo', 'document-file', 'note-photo', 'archived-photo']) {
+    assert.equal((await get(file.replace('design-file', excludedFile), 'VIEWER')).status, 404);
+  }
   await mkdir(join(uploads, 'order-models', 'fff.png'));
   ready.items[0].modelImagePath = 'fff.png';
   const nonFile = await get(model, 'VIEWER');

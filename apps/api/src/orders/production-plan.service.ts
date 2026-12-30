@@ -9,6 +9,7 @@ import { classifyOrderSource, orderOriginSelect } from './order-source';
 import { productionCalendarDate } from './production-context';
 
 const designRoles = ['DESIGN_FRONT', 'DESIGN_BACK', 'DESIGN_GALLERY'] as const;
+const imageMimeTypes: Record<string, string> = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
 const activeOrders = {
   archivedAt: null,
   type: { notIn: ['WEBSITE_SALE'] },
@@ -26,6 +27,7 @@ const select = {
   ...designSelect,
   ...orderOriginSelect,
   number: true,
+  salesStatusOption: { select: { id: true, label: true } },
   salesStatus: true, productionStatus: true, shippingStatus: true, deliveryTrackingCode: true,
   discipline: true, country: true, deliveryAddressSet: true, requiredDeliveryAt: true,
   productionSlot: { select: { endsAt: true } },
@@ -46,7 +48,10 @@ const select = {
     },
   },
   files: {
-    where: { archivedAt: null, noteId: null, role: { in: [...designRoles] } },
+    where: {
+      archivedAt: null, noteId: null, mimeType: { in: Object.values(imageMimeTypes) },
+      OR: [{ role: { in: [...designRoles] } }, { role: 'GENERAL', orderItemId: null }],
+    },
     orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
     select: { id: true, orderItemId: true, path: true, mimeType: true },
   },
@@ -66,7 +71,6 @@ const sports: Record<Discipline, string> = {
   OTHER: 'Другое',
 };
 const inWork = new Set<ProductionStatus>(['MATERIALS', 'CUTTING', 'SEWING', 'DECORATION']);
-const imageMimeTypes: Record<string, string> = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
 
 function validatedOrderNumber(value: string | null) {
   const number = value?.trim();
@@ -112,6 +116,10 @@ function planShippingEvidence(order: PlanOrder) {
 
 function planStatus(order: PlanOrder): PlanStatus | null {
   if (order.sourceSystem === 'YOLEOTARD_WEBSITE' || classifyOrderSource(order) === 'WEBSITE' || hasManagedEmptyItems(order)) return null;
+  const statusOption = order.salesStatusOption;
+  const statusLabel = statusOption?.label?.trim().toLocaleLowerCase('ru');
+  if (statusOption?.id === 'manual-booking' || statusLabel === 'зарезервировано' || statusLabel === 'бронирование') return null;
+
   const leaves = order.items.flatMap(item => item.productionStatus !== 'CANCELLED' && item.instances.length
     ? item.instances.map(instance => instance.productionStatus)
     : [item.productionStatus]).filter(status => status !== 'CANCELLED');

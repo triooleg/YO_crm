@@ -98,6 +98,11 @@ test.describe('mobile plan', () => {
     const firstCard = page.getByRole('row').filter({ hasText: '27-014' });
     const alternate = firstCard.getByRole('button', { name: /Открыть эскиз 2.*Azure Orbit/ });
     await expect(firstCard.locator('.preview-list button')).toHaveCount(2);
+    await expect(firstCard.locator('.order-number')).toHaveCSS('font-size', '13px');
+    await expect(firstCard.locator('.quantity')).toHaveCSS('font-size', '14px');
+    expect(await firstCard.locator('.quantity').evaluate(cell =>
+      getComputedStyle(cell, '::before').fontSize,
+    )).toBe('12px');
     await expect(alternate.locator('img')).toHaveAttribute('src', alternateImageUrl);
     const preview = (await thumbnail.boundingBox())!;
     const card = (await firstCard.boundingBox())!;
@@ -142,6 +147,26 @@ test.describe('mobile plan', () => {
       await expect(page.getByRole('combobox', { name: filter })).toBeVisible();
     }
     expect((await thumbnail.boundingBox())!.width).toBeGreaterThan(285);
+  });
+
+  test('every image in a mobile card opens at its own position in the gallery', async ({ page }) => {
+    const pictures = [
+      ...orders[0].images,
+      { url: '/api/production-plan/internal-order/images/item/third', alt: 'Второй костюм' },
+      { url: '/api/production-plan/internal-order/images/file/fourth', alt: 'Деталь второго костюма' },
+    ];
+    await page.route(apiUrl, route => route.fulfill({ json: { orders: [{ ...orders[0], images: pictures }] } }));
+    await page.route('**/api/production-plan/*/images/**/*', route => route.fulfill(image));
+    await page.goto(boardUrl);
+    const thumbnails = page.locator('#orders .preview-list button');
+    await expect(thumbnails).toHaveCount(pictures.length);
+    for (const [index, picture] of pictures.entries()) {
+      const thumbnail = thumbnails.nth(index);
+      await expect(thumbnail.locator('img')).toHaveAttribute('src', picture.url);
+      await thumbnail.tap();
+      await expect(page.getByRole('dialog').getByRole('img', { name: picture.alt })).toHaveAttribute('src', picture.url);
+      await page.getByRole('button', { name: 'Закрыть', exact: true }).tap();
+    }
   });
 });
 
