@@ -1,0 +1,275 @@
+import { expect, test } from '@playwright/test';
+
+const boardUrl = '/production-plan/index.html';
+const apiUrl = '**/api/production-plan';
+const imageUrl = '/api/production-plan/internal-order/images/item/first';
+const alternateImageUrl = '/api/production-plan/internal-order/images/file/second';
+const image = {
+  contentType: 'image/svg+xml',
+  body: '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="240"><rect width="180" height="240" fill="#5d3fd3"/></svg>',
+};
+const orders = [
+  { id: '27-014', name: 'Azure Orbit', sport: 'Художественная гимнастика', qty: 5,
+    finish: '2027-01-12', ship: '2027-01-19', country: 'Франция', status: 'ready',
+    images: [{ url: imageUrl, alt: 'Эскиз спереди' }, { url: alternateImageUrl, alt: 'Эскиз сзади' }] },
+  { id: '27-018', name: 'Crimson Line', sport: 'Фигурное катание', qty: 1,
+    finish: '2027-01-15', ship: null, country: 'Германия', status: 'control', images: [] },
+  { id: '27-021', name: 'Violet Pulse', sport: 'Спортивная акробатика', qty: 7,
+    finish: null, ship: '2027-01-11', country: 'Италия', status: 'plan', images: [] },
+];
+
+test('desktop plan uses the CRM session and supports filtering, sorting and the image viewer', async ({ page, context }) => {
+  await page.clock.setFixedTime(new Date('2027-01-11T22:30:00Z'));
+  await context.addCookies([{ name: 'fixture-session', value: 'authenticated', url: 'http://127.0.0.1' }]);
+  const pageErrors: string[] = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  await page.setViewportSize({ width: 1440, height: 940 });
+  await page.addInitScript(() => {
+    const fetchFromBrowser = window.fetch.bind(window);
+    window.fetch = (input, options) => {
+      const request = new Request(input, options);
+      if (new URL(request.url).pathname === '/api/production-plan') {
+        document.documentElement.dataset.planCacheMode = request.cache;
+      }
+      return fetchFromBrowser(request);
+    };
+  });
+  await page.route('**/api/production-plan/*/images/**/*', route => route.fulfill(image));
+  let releaseResponse!: () => void;
+  const waitForLoading = new Promise<void>(resolve => { releaseResponse = resolve; });
+  await page.route(apiUrl, async route => {
+    expect(route.request().method()).toBe('GET');
+    expect(await route.request().headerValue('cookie')).toContain('fixture-session=authenticated');
+    await waitForLoading;
+    await route.fulfill({ json: { orders } });
+  });
+  await page.goto(boardUrl);
+  await expect(page.getByRole('status').filter({ hasText: 'Загружаем' })).toBeVisible();
+  await expect(page.locator('tbody tr')).toHaveCount(0);
+  releaseResponse();
+  await expect(page.locator('tbody tr')).toHaveCount(3);
+  await expect(page.locator('html')).toHaveAttribute('data-plan-cache-mode', 'no-store');
+  await expect(page.locator('.calendar-stamp')).toHaveText(/12 января 2027/);
+  await expect(page.locator('#items')).toHaveText('13');
+  await expect(page.locator('#due')).toHaveText('1');
+  await expect(page.getByText('Не назначена')).toHaveCount(2);
+  await expect(page.getByText('Срок прошёл')).toHaveCount(1);
+  await page.getByRole('combobox', { name: 'Сортировка' }).selectOption('quantity');
+  await expect(page.locator('tbody tr').first()).toContainText('Violet Pulse');
+  await page.getByRole('combobox', { name: 'Фильтр по виду спорта' }).selectOption('Фигурное катание');
+  await expect(page.locator('tbody tr')).toHaveCount(1);
+  await page.getByRole('combobox', { name: 'Фильтр по виду спорта' }).selectOption('');
+  await page.getByRole('combobox', { name: 'Фильтр по стране' }).selectOption('Франция');
+  await expect(page.locator('tbody tr')).toHaveCount(1);
+  await page.getByRole('searchbox').fill('нет совпадений');
+  await expect(page.getByText('Заказы не найдены')).toBeVisible();
+  await page.getByRole('button', { name: 'Сбросить фильтры' }).click();
+  await expect(page.locator('tbody tr')).toHaveCount(3);
+  await page.getByRole('button', { name: /Отправка в течение 7 дней/ }).click();
+  await expect(page.locator('tbody tr')).toHaveCount(1);
+
+  const thumbnail = page.getByRole('button', { name: /Открыть эскиз.*Azure Orbit/ });
+  await thumbnail.focus();
+  await page.keyboard.press('Enter');
+  const viewer = page.getByRole('dialog');
+  await expect(viewer).toBeVisible();
+  await expect(viewer.getByRole('img', { name: 'Эскиз спереди' })).toHaveJSProperty('naturalWidth', 180);
+  await viewer.getByRole('button', { name: 'Увеличить', exact: true }).click();
+  await expect(viewer.getByRole('button', { name: 'Сбросить масштаб' })).toHaveText('135%');
+  await viewer.getByRole('button', { name: 'Следующий эскиз' }).click();
+  await expect(viewer.getByRole('img', { name: 'Эскиз сзади' })).toHaveAttribute('src', alternateImageUrl);
+  await page.keyboard.press('Escape');
+  await expect(viewer).toBeHidden();
+  await expect(thumbnail).toBeFocused();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1440);
+  expect(pageErrors).toEqual([]);
+});
+
+test.describe('mobile plan', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test('mobile cards and touch image zoom fit the viewport', async ({ page }) => {
+    await page.route(apiUrl, route => route.fulfill({ json: { orders } }));
+    await page.route('**/api/production-plan/*/images/**/*', route => route.fulfill(image));
+    await page.goto(boardUrl);
+    await expect(page.locator('tbody tr')).toHaveCount(3);
+    const thumbnail = page.getByRole('button', { name: /Открыть эскиз.*Azure Orbit/ });
+    const firstCard = page.getByRole('row').filter({ hasText: '27-014' });
+    const preview = (await thumbnail.boundingBox())!;
+    const card = (await firstCard.boundingBox())!;
+    expect(preview.height).toBeGreaterThanOrEqual(220);
+    expect(preview.height).toBeLessThanOrEqual(265);
+    expect(preview.width).toBeGreaterThan(card.width - 30);
+    await expect(thumbnail.locator('img')).toHaveCSS('object-fit', 'contain');
+    for (const cell of [firstCard.getByText('Azure Orbit'), firstCard.getByText('Художественная гимнастика'), firstCard.getByText('Франция'), firstCard.getByText('19 янв')]) {
+      expect((await cell.boundingBox())!.y).toBeGreaterThanOrEqual(preview.y + preview.height);
+    }
+    await thumbnail.tap();
+    const dialog = (await page.getByRole('dialog').boundingBox())!;
+    expect(dialog.width).toBeGreaterThan(370);
+    expect(dialog.height).toBeGreaterThan(800);
+    await page.getByRole('button', { name: 'Увеличить', exact: true }).tap();
+    const fit = page.getByRole('button', { name: 'Сбросить масштаб' });
+    await expect(fit).toHaveText('135%');
+    await fit.tap();
+    const frame = (await page.getByRole('group', { name: 'Эскиз заказа' }).boundingBox())!;
+    const centerX = Math.round(frame.x + frame.width / 2);
+    const centerY = Math.round(frame.y + frame.height / 2);
+    const touchPoints = (spread: number) => [
+      { x: centerX - spread, y: centerY, id: 1 },
+      { x: centerX + spread, y: centerY, id: 2 },
+    ];
+    const session = await page.context().newCDPSession(page);
+    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: touchPoints(36) });
+    await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: touchPoints(72) });
+    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect(fit).toHaveText('200%');
+    await page.getByRole('button', { name: 'Закрыть', exact: true }).tap();
+    await expect(page.getByRole('dialog')).toBeHidden();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  });
+});
+
+test('history restore hides stale private content before a fresh 401', async ({ page }) => {
+  await page.route('**/api/production-plan/*/images/**/*', route => route.fulfill(image));
+  await page.route(apiUrl, route => route.fulfill({ json: { orders } }), { times: 1 });
+  await page.goto(boardUrl);
+  await page.getByRole('button', { name: /Открыть эскиз.*Azure Orbit/ }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  let releaseResponse!: () => void;
+  const waitForLoading = new Promise<void>(resolve => { releaseResponse = resolve; });
+  await page.route(apiUrl, async route => {
+    await waitForLoading;
+    await route.fulfill({ status: 401, json: {} });
+  });
+  const request = page.waitForRequest(apiUrl);
+  await page.evaluate(() => {
+    // Exercise the persisted lifecycle deterministically even when automation disables bfcache.
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+  });
+  await request;
+  await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(page.getByText('Azure Orbit')).toHaveCount(0);
+  await expect(page.getByRole('status').filter({ hasText: 'Загружаем' })).toBeVisible();
+  releaseResponse();
+  await expect(page.getByRole('link', { name: 'Войти в CRM' })).toHaveAttribute('href', '/');
+  await expect(page.locator('tbody tr')).toHaveCount(0);
+});
+
+test('access denied gives useful guidance, and a transient error can be retried', async ({ page }) => {
+  let status = 403;
+  await page.route(apiUrl, route => route.fulfill({ status, json: status === 200 ? { orders: [] } : {} }));
+  await page.goto(boardUrl);
+  await expect(page.getByRole('alert')).toContainText('администратору');
+  await expect(page.getByRole('link', { name: 'Войти в CRM' })).toBeHidden();
+  status = 500;
+  await page.reload();
+  await expect(page.getByRole('alert')).toContainText('Не удалось загрузить план');
+  status = 200;
+  await page.getByRole('button', { name: 'Повторить', exact: true }).click();
+  await expect(page.getByText('Нет активных заказов')).toBeVisible();
+  await expect(page.locator('#total')).toHaveText('0');
+});
+
+test('upcoming shipping excludes returned and lost orders while all orders retain their status', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2027-01-12T12:00:00Z'));
+  await page.route(apiUrl, route => route.fulfill({ json: { orders: [
+    { ...orders[1], id: '27-041', ship: '2027-01-14', status: 'partial' },
+    { ...orders[1], id: '27-042', ship: '2027-01-14', status: 'returned' },
+    { ...orders[1], id: '27-043', ship: '2027-01-14', status: 'lost' },
+    { ...orders[1], id: '27-044', status: 'hold' },
+  ] } }));
+  await page.goto(boardUrl);
+  await expect(page.getByRole('row').filter({ hasText: '27-041' })).toContainText('Частично отправлено');
+  await expect(page.getByRole('row').filter({ hasText: '27-042' })).toContainText('Возвращено');
+  await expect(page.getByRole('row').filter({ hasText: '27-043' })).toContainText('Утеряно');
+  await expect(page.getByRole('row').filter({ hasText: '27-044' })).toContainText('На паузе');
+  await expect(page.locator('#ready')).toHaveText('0');
+  await expect(page.locator('#total')).toHaveText('4');
+  await expect(page.locator('#due')).toHaveText('1');
+  await page.getByRole('button', { name: /Отправка в течение 7 дней/ }).click();
+  await expect(page.locator('tbody tr')).toHaveCount(1);
+  await expect(page.locator('tbody tr')).toContainText('27-041');
+  await page.getByRole('button', { name: /Активные заказы/ }).click();
+  await expect(page.locator('tbody tr')).toHaveCount(4);
+});
+
+test('private invite can open the plan with a password and the scoped cookie survives a refresh', async ({ page }) => {
+  const invite = 'a'.repeat(43);
+  let attempts = 0;
+  await page.route(apiUrl, async route => {
+    const cookie = await route.request().headerValue('cookie');
+    await route.fulfill(cookie?.includes('fixture-plan-session=allowed')
+      ? { json: { orders } } : { status: 401, json: {} });
+  });
+  await page.route('**/api/production-plan/access', async route => {
+    attempts += 1;
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().postDataJSON()).toEqual({ invite, password: 'demo password' });
+    expect(await route.request().headerValue('referer')).toBeNull();
+    if (attempts === 1) return route.fulfill({ status: 401, json: { message: 'SERVER_SECRET_DETAIL' } });
+    if (attempts === 2) return route.fulfill({ status: 429, json: {} });
+    if (attempts === 3) return route.abort('failed');
+    return route.fulfill({
+      status: 204,
+      headers: { 'set-cookie': 'fixture-plan-session=allowed; Path=/api/production-plan; HttpOnly; Secure; SameSite=Strict' },
+    });
+  });
+  await page.goto(boardUrl + '#invite=' + invite);
+  const password = page.getByLabel('Пароль доступа');
+  await expect(password).toBeVisible();
+  expect(new URL(page.url()).hash).toBe('#invite=' + invite);
+  await page.reload();
+  await expect(password).toBeVisible();
+  expect(new URL(page.url()).hash).toBe('#invite=' + invite);
+  await expect(page.getByText(invite)).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Войти в CRM' })).toBeVisible();
+  for (const message of ['Не удалось войти', 'Слишком много попыток', 'Не удалось связаться с CRM']) {
+    await password.fill('demo password');
+    await page.getByRole('button', { name: 'Открыть план' }).click();
+    await expect(page.getByRole('alert')).toContainText(message);
+    await expect(password).toHaveValue('');
+    expect(new URL(page.url()).hash).toBe('#invite=' + invite);
+  }
+  await expect(page.getByText('SERVER_SECRET_DETAIL')).toHaveCount(0);
+  await password.fill('demo password');
+  await page.getByRole('button', { name: 'Открыть план' }).click();
+  await expect(page.locator('tbody tr')).toHaveCount(3);
+  await expect(password).toBeHidden();
+  expect(new URL(page.url()).hash).toBe('');
+  await page.reload();
+  await expect(page.locator('tbody tr')).toHaveCount(3);
+  expect(attempts).toBe(4);
+});
+
+test('a 403 offers invite sign-in only for a valid fragment and retries the current invite on hashchange', async ({ page }) => {
+  const firstInvite = 'a'.repeat(43);
+  const nextInvite = 'b'.repeat(43);
+  await page.route(apiUrl, route => route.fulfill({ status: 403, json: {} }));
+  let submittedInvite;
+  await page.route('**/api/production-plan/access', async route => {
+    submittedInvite = route.request().postDataJSON().invite;
+    await route.fulfill({ status: 401, json: {} });
+  });
+
+  await page.goto(boardUrl + '#invite=invalid');
+  const password = page.getByLabel('Пароль доступа');
+  await expect(page.getByRole('alert')).toContainText('администратору');
+  await expect(password).toBeHidden();
+
+  await page.evaluate(fragment => { location.hash = fragment; }, '#invite=' + firstInvite);
+  await expect(password).toBeVisible();
+  await password.fill('old attempt');
+
+  const refreshed = page.waitForResponse(apiUrl);
+  await page.evaluate(fragment => { location.hash = fragment; }, '#invite=' + nextInvite);
+  await refreshed;
+  await expect(password).toBeVisible();
+  await expect(password).toHaveValue('');
+  await password.fill('demo password');
+  await page.getByRole('button', { name: 'Открыть план' }).click();
+  await expect(page.getByRole('alert')).toContainText('Не удалось войти');
+  expect(submittedInvite).toBe(nextInvite);
+  expect(new URL(page.url()).hash).toBe('#invite=' + nextInvite);
+});

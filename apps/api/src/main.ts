@@ -11,6 +11,7 @@ import { ParentMeasurementsValidationPipe } from './parent-measurements/parent-m
 import { createWebsiteOrdersSecurity, websiteOrdersBodyError } from "./website-orders/website-orders-security";
 import { WebsiteApiKeysService } from './website-api-keys/website-api-keys.service';
 import { historyMigrationBodyParser } from './history-migration/history-migration-security';
+import { productionPlanAccessBodyParser } from './orders/production-plan-access';
 
 async function bootstrap() {
   if (recoveryIsolationEnabled()) globalThis.fetch = recoveryFetch(globalThis.fetch);
@@ -45,6 +46,7 @@ async function bootstrap() {
     response.status(error.status===413?413:400).json({message:'Не удалось обработать запрос управления ключами'});
   };
   app.use('/api/auth/website-api-keys',keyBodyErrors);
+  app.use("/api/production-plan/access", productionPlanAccessBodyParser);
   app.use("/api/communications/attachments", json({ limit: "24mb" }));
   // Historical staging has a smaller independent request budget; no files or provider fetches.
   app.use('/api/history-migration-agent', ...historyMigrationBodyParser('1mb'));

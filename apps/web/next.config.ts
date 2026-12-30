@@ -13,6 +13,13 @@ const config: NextConfig = {
   async headers() {
     const script = process.env.NODE_ENV === 'development' ? "'self' 'unsafe-inline' 'unsafe-eval'" : "'self' 'unsafe-inline'";
     return [{ source: "/crm-sw.js", headers: [{ key: "Cache-Control", value: "no-cache" }] },
+    { source: "/production-plan/:path*", headers: [
+      { key: "Cache-Control", value: "private, no-store" },
+      { key: "Referrer-Policy", value: "no-referrer" },
+      { key: "X-Robots-Tag", value: "noindex, nofollow, noarchive" },
+      { key: "X-Content-Type-Options", value: "nosniff" },
+      { key: "Content-Security-Policy", value: "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" },
+    ]},
     {source:'/parent-measurements/:path*',headers:[
       {key:'Cache-Control',value:'no-store'},
       {key:'Referrer-Policy',value:'no-referrer'},

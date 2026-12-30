@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#f5f4fa">
+  <title>План производства — YOleotard</title>
+  <link rel="stylesheet" href="./board.css">
+  <script src="./board.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">Yo</span><span>YOleotard <small>CRM</small></span></div>
+      <span class="top-tag"><span></span> Только просмотр</span>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="intro" aria-labelledby="title">
+      <div><h1 id="title">План производства</h1><p>Активные заказы, сроки готовности и отправки</p></div>
+      <div class="calendar-stamp"><span aria-hidden="true">▦</span><span>План на <strong id="plan-date">—</strong></span></div>
+    </section>
+    <section class="summary" id="summary" hidden aria-label="Сводка по активным заказам">
+      <button type="button" class="metric selected" data-quick="all" aria-pressed="true"><span class="metric-icon violet" aria-hidden="true">▤</span><span><span class="metric-label">Активные заказы</span><strong id="total"></strong></span></button>
+      <div class="metric"><span class="metric-icon blue" aria-hidden="true">◈</span><span><span class="metric-label">Изделий в заказах</span><strong id="items"></strong></span></div>
+      <button type="button" class="metric" data-quick="due" aria-pressed="false"><span class="metric-icon amber" aria-hidden="true">◷</span><span><span class="metric-label">Отправка в течение 7 дней</span><strong id="due"></strong></span></button>
+      <button type="button" class="metric" data-quick="ready" aria-pressed="false"><span class="metric-icon mint" aria-hidden="true">✓</span><span><span class="metric-label">Готовы к отправке</span><strong id="ready"></strong></span></button>
+    </section>
+    <section class="board empty" id="load-state" aria-label="Состояние загрузки">
+      <p id="loading" role="status">Загружаем план производства…</p>
+      <p id="unauthorized" role="alert" hidden>Войдите в CRM и вернитесь на эту страницу.</p>
+      <p id="forbidden" role="alert" hidden>У вас нет доступа к плану производства. Обратитесь к администратору CRM.</p>
+      <p id="load-error" role="alert" hidden>Не удалось загрузить план производства.</p>
+      <form id="access-form" hidden>
+        <label for="access-password">Пароль доступа</label>
+        <input id="access-password" type="password" autocomplete="current-password" required>
+        <button id="access-submit" type="submit">Открыть план</button>
+      </form>
+      <p id="access-error" role="alert" hidden></p>
+      <a id="login" href="/" hidden>Войти в CRM</a>
+      <button id="retry" type="button" hidden>Повторить</button>
+      <noscript>Для просмотра плана производства требуется JavaScript.</noscript>
+    </section>
+    <section class="board" id="board" aria-labelledby="board-title" hidden>
+      <div class="board-header">
+        <div class="board-title"><h2 id="board-title">Заказы в работе</h2><span id="matches" aria-live="polite"></span></div>
+        <div class="filters">
+          <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Номер или модель…" aria-label="Поиск по заказам"></label>
+          <select id="sport" aria-label="Фильтр по виду спорта"><option value="">Все виды спорта</option></select>
+          <select id="country" aria-label="Фильтр по стране"><option value="">Все страны</option></select>
+          <select id="sort" aria-label="Сортировка"><option value="ship">По дате отправки</option><option value="finish">По дате готовности</option><option value="quantity">По количеству</option></select>
+        </div>
+      </div>
+      <table>
+        <thead><tr><th scope="col">Заказ и модель</th><th scope="col">Вид спорта</th><th scope="col" class="count-col">Кол-во</th><th scope="col">Готовность</th><th scope="col">Отправка</th><th scope="col">Страна</th></tr></thead>
+        <tbody id="orders"></tbody>
+      </table>
+      <div class="empty" id="empty" hidden><strong id="empty-filter">Заказы не найдены</strong><strong id="empty-plan" hidden>Нет активных заказов</strong><button id="clear" type="button">Сбросить фильтры</button></div>
+      <footer class="board-footer"><span>Завершённые и отменённые заказы скрыты.</span><span id="footer-count"></span></footer>
+    </section>
+  </main>
+  <dialog id="viewer" aria-labelledby="viewer-title">
+    <div class="viewer-toolbar">
+      <div><strong id="viewer-title"></strong><small id="viewer-number"></small><small id="image-count" aria-live="polite" hidden></small></div>
+      <div class="zoom-tools" aria-label="Управление изображением">
+        <button id="prev-image" type="button" aria-label="Предыдущий эскиз" hidden>‹</button>
+        <button id="next-image" type="button" aria-label="Следующий эскиз" hidden>›</button>
+        <button id="zoom-out" type="button" aria-label="Уменьшить">−</button>
+        <button id="fit" type="button" aria-label="Сбросить масштаб">100%</button>
+        <button id="zoom-in" type="button" aria-label="Увеличить">+</button>
+        <button id="close" type="button" aria-label="Закрыть">×</button>
+      </div>
+    </div>
+    <div id="photo-frame" tabindex="0" role="group" aria-label="Эскиз заказа" aria-describedby="viewer-help">
+      <img id="viewer-photo" alt="">
+      <span id="image-error" role="status" hidden>Эскиз не загрузился</span>
+    </div>
+    <p id="viewer-help">Колесо мыши или кнопки ± для увеличения. Перетащите изображение или используйте стрелки на клавиатуре, чтобы рассмотреть детали.</p>
+  </dialog>
+</body>
+</html>

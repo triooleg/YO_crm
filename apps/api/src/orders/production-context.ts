@@ -93,11 +93,15 @@ const hasActiveProductionComposition = { OR: [
 ] } satisfies Prisma.OrderWhereInput;
 const MAX_PRODUCTION_RANGE_DAYS = 366;
 
+export function productionCalendarDate(value: Date) {
+  return value.toISOString().slice(0, 10);
+}
+
 function productionDate(value: string | undefined, fallback: Date, endOfDay = false) {
   if (!value) return fallback;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new Error("INVALID_PRODUCTION_RANGE");
   const date = new Date(`${value}T${endOfDay ? "23:59:59.999" : "00:00:00.000"}Z`);
-  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) throw new Error("INVALID_PRODUCTION_RANGE");
+  if (Number.isNaN(date.getTime()) || productionCalendarDate(date) !== value) throw new Error("INVALID_PRODUCTION_RANGE");
   return date;
 }
 
