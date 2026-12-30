@@ -7,8 +7,10 @@
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#f5f4fa">
   <title>План производства — YOleotard</title>
-  <link rel="stylesheet" href="./board.css">
-  <script src="./board.js" defer></script>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./plan-icon-180.png">
+  <link rel="stylesheet" href="./board-v2.css">
+  <script src="./board-v2.js" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -21,6 +23,14 @@
     <section class="intro" aria-labelledby="title">
       <div><h1 id="title">План производства</h1><p>Активные заказы, сроки готовности и отправки</p></div>
       <div class="calendar-stamp"><span aria-hidden="true">▦</span><span>План на <strong id="plan-date">—</strong></span></div>
+    </section>
+    <section id="install-notice" class="install-notice" aria-labelledby="install-title" hidden>
+      <div>
+        <strong id="install-title">План на главном экране</strong>
+        <p id="install-hint"></p>
+        <button id="install-plan" type="button" hidden>Установить план</button>
+      </div>
+      <button id="dismiss-install" type="button" aria-label="Закрыть подсказку">×</button>
     </section>
     <section class="summary" id="summary" hidden aria-label="Сводка по активным заказам">
       <button type="button" class="metric selected" data-quick="all" aria-pressed="true"><span class="metric-icon violet" aria-hidden="true">▤</span><span><span class="metric-label">Активные заказы</span><strong id="total"></strong></span></button>
@@ -35,12 +45,19 @@
       <p id="load-error" role="alert" hidden>Не удалось загрузить план производства.</p>
       <form id="access-form" hidden>
         <label for="access-password">Пароль доступа</label>
-        <input id="access-password" type="password" autocomplete="current-password" required>
+        <input id="access-password" type="password" autocomplete="current-password" aria-describedby="access-remember" required>
+        <small id="access-remember">Вход сохраняется на этом устройстве до 30 дней.</small>
         <button id="access-submit" type="submit">Открыть план</button>
+      </form>
+      <form id="restore-invite" hidden>
+        <label for="invite-link">Полная ссылка-приглашение</label>
+        <input id="invite-link" type="url" autocomplete="off" required>
+        <button type="submit">Открыть приглашение</button>
       </form>
       <p id="access-error" role="alert" hidden></p>
       <button id="retry" type="button" hidden>Повторить</button>
-      <noscript>Для просмотра плана производства требуется JavaScript.</noscript>
+      <p id="startup-help">Если план не открылся, обновите страницу в браузере.</p>
+      <noscript>Для просмотра плана производства включите JavaScript.</noscript>
     </section>
     <section class="board" id="board" aria-labelledby="board-title" hidden>
       <div class="board-header">

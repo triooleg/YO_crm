@@ -239,6 +239,86 @@ test('access denied gives useful guidance, and a transient error can be retried'
   await expect(page.locator('#total')).toHaveText('0');
 });
 
+test('fresh plan ignores the cached script and supports older browser APIs', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(AbortSignal, 'any', { value: undefined });
+    Object.defineProperty(AbortSignal, 'timeout', { value: undefined });
+    Intl.DateTimeFormat = new Proxy(Intl.DateTimeFormat, {
+      construct(target, args) {
+        if (args[1]?.timeZone === 'Europe/Kyiv') throw new RangeError('Unknown time zone');
+        return Reflect.construct(target, args);
+      },
+    });
+  });
+  await page.route('**/production-plan/board.js', route => route.fulfill({
+    contentType: 'application/javascript',
+    body: "document.getElementById('login').hidden = true;",
+  }));
+  await page.route(apiUrl, route => route.fulfill({ json: { orders } }));
+  await page.goto(boardUrl);
+  await expect(page.locator('#board')).toBeVisible();
+  await expect(page.locator('#plan-date')).not.toHaveText('—');
+});
+
+test('an older plan page can still load its original asset URLs after an update', async ({ page }) => {
+  await page.route('**' + boardUrl, async route => {
+    const response = await route.fetch();
+    const html = (await response.text()).replace('./board-v2.js', './board.js').replace('./board-v2.css', './board.css');
+    await route.fulfill({ response, body: html });
+  });
+  await page.route(apiUrl, route => route.fulfill({ json: { orders } }));
+  await page.goto(boardUrl);
+  await expect(page.locator('#board')).toBeVisible();
+  await expect(page.locator('.order-number').first()).toHaveCSS('color', 'rgb(102, 71, 195)');
+});
+
+test('phone sees the installation notice on first open and can dismiss it', async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ ...devices['iPhone 13'], baseURL });
+  const page = await context.newPage();
+  await page.route(apiUrl, route => route.fulfill({ status: 401, json: {} }));
+  await page.goto(boardUrl + '#invite=' + 'a'.repeat(43));
+  const notice = page.getByRole('region', { name: 'План на главном экране' });
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText('Поделиться');
+  await expect(page.getByLabel('Пароль доступа')).toBeVisible();
+  await expect(page.locator('link[rel="manifest"]')).toHaveAttribute('href', './manifest.webmanifest');
+  const manifest = await (await page.request.get('/production-plan/manifest.webmanifest')).json();
+  expect(manifest).toMatchObject({
+    id: '/production-plan/', start_url: '/production-plan/index.html',
+    scope: '/production-plan/', display: 'standalone',
+  });
+  await notice.getByRole('button', { name: 'Закрыть подсказку' }).tap();
+  await page.reload();
+  await expect(page.getByLabel('Пароль доступа')).toBeVisible();
+  await expect(notice).toBeHidden();
+  await context.close();
+});
+
+test('Android can invoke the native installation prompt after opening the plan', async ({ browser, browserName, baseURL }) => {
+  test.skip(browserName !== 'chromium');
+  const context = await browser.newContext({ ...devices['Pixel 7'], baseURL });
+  const page = await context.newPage();
+  await page.route(apiUrl, route => route.fulfill({ json: { orders } }));
+  await page.goto(boardUrl);
+  const devtools = await context.newCDPSession(page);
+  const { installabilityErrors } = await devtools.send('Page.getInstallabilityErrors');
+  expect(installabilityErrors).toEqual([]);
+  const notice = page.getByRole('region', { name: 'План на главном экране' });
+  await expect(notice).toContainText('В меню Chrome');
+  await page.evaluate(() => {
+    const event = new Event('beforeinstallprompt', { cancelable: true });
+    Object.assign(event, {
+      prompt: () => document.body.setAttribute('data-prompted', 'true'),
+      userChoice: Promise.resolve({ outcome: 'accepted' }),
+    });
+    window.dispatchEvent(event);
+  });
+  await notice.getByRole('button', { name: 'Установить план' }).tap();
+  await expect(page.locator('body')).toHaveAttribute('data-prompted', 'true');
+  await expect(notice).toBeHidden();
+  await context.close();
+});
+
 test('upcoming shipping excludes returned and lost orders while all orders retain their status', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2027-01-12T12:00:00Z'));
   await page.route(apiUrl, route => route.fulfill({ json: { orders: [
@@ -265,6 +345,7 @@ test('upcoming shipping excludes returned and lost orders while all orders retai
 test('mobile invite opens the standalone plan with only a password', async ({ browser, baseURL }) => {
   const context = await browser.newContext({ ...devices['iPhone 13'], baseURL });
   const page = await context.newPage();
+  await page.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: true }));
   await page.route('**/api/production-plan/*/images/**/*', route => route.fulfill(image));
   const invite = 'a'.repeat(43);
   let attempts = 0;
@@ -290,9 +371,14 @@ test('mobile invite opens the standalone plan with only a password', async ({ br
     }]);
     return route.fulfill({ status: 204 });
   });
-  await page.goto(boardUrl + '#invite=' + invite);
+  await page.goto(boardUrl);
+  const inviteLink = page.getByLabel('Полная ссылка-приглашение');
+  await expect(inviteLink).toBeVisible();
+  await inviteLink.fill(new URL(boardUrl, page.url()).href + '#invite=' + invite);
+  await page.getByRole('button', { name: 'Открыть приглашение' }).tap();
   const password = page.getByLabel('Пароль доступа');
   await expect(password).toBeVisible();
+  await expect(page.getByRole('region', { name: 'План на главном экране' })).toBeHidden();
   expect(new URL(page.url()).hash).toBe('#invite=' + invite);
   await page.reload();
   await expect(password).toBeVisible();
@@ -321,7 +407,7 @@ test('mobile invite opens the standalone plan with only a password', async ({ br
   await expect(page.locator('.preview-list button').last().locator('img')).toHaveJSProperty('naturalWidth', 180);
   await expect(password).toBeHidden();
   expect(new URL(page.url()).hash).toBe('');
-  await page.reload();
+  await page.goto(boardUrl);
   await expect(page.locator('tbody tr')).toHaveCount(3);
   expect(attempts).toBe(5);
   await context.close();

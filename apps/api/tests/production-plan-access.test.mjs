@@ -140,7 +140,7 @@ async function fixture(t, configState = 'valid') {
   return { request, login, config, invite, password, counts };
 }
 
-test('team sign-in issues a twelve-hour plan cookie and allows plan and image reads', async t => {
+test('team sign-in remembers the device for thirty days and allows plan and image reads', async t => {
   const { request, login, config, invite, password } = await fixture(t);
   const response = await login();
   assert.equal(response.status, 204);
@@ -151,7 +151,7 @@ test('team sign-in issues a twelve-hour plan cookie and allows plan and image re
   const [cookie] = cookies[0].split(';');
   assert.ok(cookie.startsWith(cookieName + '='));
   assert.match(cookies[0], /; Path=\/api\/production-plan;/);
-  assert.match(cookies[0], /; Max-Age=43200;/);
+  assert.match(cookies[0], /; Max-Age=2592000;/);
   assert.match(cookies[0], /; HttpOnly; Secure; SameSite=Strict$/);
   assert.doesNotMatch(cookies[0], /; Domain=/i);
   for (const secret of [invite, password, ...Object.values(config)]) {
@@ -162,7 +162,36 @@ test('team sign-in issues a twelve-hour plan cookie and allows plan and image re
       const result = await request(path, { method, cookie });
       assert.equal(result.status, 200);
       assert.equal(result.headers.get('cache-control'), 'private, no-store');
+      assert.deepEqual(result.headers.getSetCookie(), []);
     }
+  }
+});
+
+test('opening the plan within the final week renews access on the same device', async t => {
+  const { request, login } = await fixture(t);
+  const [cookie] = (await login()).headers.getSetCookie()[0].split(';');
+  const originalNow = Date.now;
+  const start = Date.now();
+  const day = 24 * 60 * 60 * 1000;
+  try {
+    Date.now = () => start + 25 * day;
+    const head = await request(planPath, { method: 'HEAD', cookie });
+    const image = await request(imagePath, { cookie });
+    assert.equal(head.status, 200);
+    assert.equal(image.status, 200);
+    assert.deepEqual(head.headers.getSetCookie(), []);
+    assert.deepEqual(image.headers.getSetCookie(), []);
+    const plan = await request(planPath, { cookie });
+    assert.equal(plan.status, 200);
+    const [renewal] = plan.headers.getSetCookie();
+    assert.match(renewal, /; Max-Age=2592000;/);
+    const [renewedCookie] = renewal.split(';');
+    assert.notEqual(renewedCookie, cookie);
+    Date.now = () => start + 31 * day;
+    assert.equal((await request(planPath, { cookie })).status, 401);
+    assert.equal((await request(planPath, { cookie: renewedCookie })).status, 200);
+  } finally {
+    Date.now = originalNow;
   }
 });
 
@@ -221,7 +250,7 @@ test('a missing, changed, or expired cookie falls back to CRM session and role c
   const actualNow = Date.now;
   try {
     const start = Date.now();
-    Date.now = () => start + 12 * 60 * 60 * 1000;
+    Date.now = () => start + 31 * 24 * 60 * 60 * 1000;
     assert.equal((await request(planPath, { cookie })).status, 401);
     assert.equal((await request(planPath, {
       cookie: cookie + '; yoleotard_crm_session=ACCOUNTANT',

@@ -16,7 +16,9 @@ const planPath = '/api/production-plan';
 const imagePath = /^\/api\/production-plan\/[^/]+\/images\/(?:order|item|file)\/[^/]+$/;
 const cookieName = 'yoleotard_production_plan_access';
 const cacheControl = 'private, no-store';
-const lifetimeSeconds = 12 * 60 * 60;
+const daySeconds = 24 * 60 * 60;
+const lifetimeSeconds = 30 * daySeconds;
+const renewalWindowSeconds = 7 * daySeconds;
 const maxPasswordBytes = 1280;
 const maxConfigBytes = 8192;
 const base64Url32 = /^[A-Za-z0-9_-]{43}$/;
@@ -96,6 +98,21 @@ function sign(config: AccessConfig, expires: string): Buffer {
     .digest();
 }
 
+function createToken(config: AccessConfig, now: number): string {
+  const expires = String(now + lifetimeSeconds);
+  return expires + '.' + sign(config, expires).toString('base64url');
+}
+
+function setAccessCookie(response: Response, token: string): void {
+  response.cookie(cookieName, token, {
+    secure: true,
+    httpOnly: true,
+    sameSite: 'strict',
+    path: planPath,
+    maxAge: lifetimeSeconds * 1000,
+  });
+}
+
 @Injectable()
 export class ProductionPlanAccessService {
   private readonly config = loadConfig();
@@ -122,20 +139,24 @@ export class ProductionPlanAccessService {
     }
     const matches = await argon2.verify(config.passwordHash, password).catch(() => false);
     if (!matches) throw new UnauthorizedException();
-    const expires = String(Math.floor(Date.now() / 1000) + lifetimeSeconds);
-    return expires + '.' + sign(config, expires).toString('base64url');
+    return createToken(config, Math.floor(Date.now() / 1000));
   }
 
-  accepts(token: unknown): boolean {
+  authorizeRead(token: unknown, renewOn: Response | undefined): boolean {
     const config = this.config;
     if (!config || typeof token !== 'string' || token.length > 56) return false;
     const match = tokenPattern.exec(token);
     if (!match) return false;
     const expires = match[1]!;
-    const remaining = Number(expires) - Math.floor(Date.now() / 1000);
+    const now = Math.floor(Date.now() / 1000);
+    const remaining = Number(expires) - now;
     const signature = decodeBase64Url32(match[2]);
-    return signature !== null && remaining > 0 && remaining <= lifetimeSeconds
-      && timingSafeEqual(signature, sign(config, expires));
+    if (signature === null || remaining <= 0 || remaining > lifetimeSeconds
+      || !timingSafeEqual(signature, sign(config, expires))) return false;
+    if (renewOn && remaining <= renewalWindowSeconds) {
+      setAccessCookie(renewOn, createToken(config, now));
+    }
+    return true;
   }
 }
 
@@ -149,13 +170,7 @@ export class ProductionPlanAccessController {
   async grant(@Req() request: Request, @Res({ passthrough: true }) response: Response): Promise<void> {
     if (!request.is('application/json')) throw new UnauthorizedException();
     const token = await this.access.issue(request.body, request.ip);
-    response.cookie(cookieName, token, {
-      secure: true,
-      httpOnly: true,
-      sameSite: 'strict',
-      path: planPath,
-      maxAge: lifetimeSeconds * 1000,
-    });
+    setAccessCookie(response, token);
   }
 }
 
@@ -170,10 +185,12 @@ export class ProductionPlanAccessGuard implements CanActivate {
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const http = context.switchToHttp();
     const request = http.getRequest<Request>();
-    http.getResponse<Response>().setHeader('Cache-Control', cacheControl);
+    const response = http.getResponse<Response>();
+    response.setHeader('Cache-Control', cacheControl);
+    const renewOn = request.method === 'GET' && request.path === planPath ? response : undefined;
     if ((request.method === 'GET' || request.method === 'HEAD')
       && (request.path === planPath || imagePath.test(request.path))
-      && this.access.accepts(request.cookies?.[cookieName])) return true;
+      && this.access.authorizeRead(request.cookies?.[cookieName], renewOn)) return true;
     return (await this.session.canActivate(context)) && this.roles.canActivate(context);
   }
 }
