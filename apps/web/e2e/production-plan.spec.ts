@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { devices, expect, test } from '@playwright/test';
 
 const boardUrl = '/production-plan/index.html';
 const apiUrl = '**/api/production-plan';
@@ -98,11 +98,11 @@ test.describe('mobile plan', () => {
     const firstCard = page.getByRole('row').filter({ hasText: '27-014' });
     const alternate = firstCard.getByRole('button', { name: /Открыть эскиз 2.*Azure Orbit/ });
     await expect(firstCard.locator('.preview-list button')).toHaveCount(2);
-    await expect(firstCard.locator('.order-number')).toHaveCSS('font-size', '13px');
-    await expect(firstCard.locator('.quantity')).toHaveCSS('font-size', '14px');
+    await expect(firstCard.locator('.order-number')).toHaveCSS('font-size', '15px');
+    await expect(firstCard.locator('.quantity')).toHaveCSS('font-size', '16px');
     expect(await firstCard.locator('.quantity').evaluate(cell =>
       getComputedStyle(cell, '::before').fontSize,
-    )).toBe('12px');
+    )).toBe('14px');
     await expect(alternate.locator('img')).toHaveAttribute('src', alternateImageUrl);
     const preview = (await thumbnail.boundingBox())!;
     const card = (await firstCard.boundingBox())!;
@@ -146,6 +146,10 @@ test.describe('mobile plan', () => {
     for (const filter of ['Фильтр по виду спорта', 'Фильтр по стране', 'Сортировка']) {
       await expect(page.getByRole('combobox', { name: filter })).toBeVisible();
     }
+    const sort = page.getByRole('combobox', { name: 'Сортировка' });
+    await sort.selectOption('finish');
+    await expect(sort).toHaveCSS('font-size', '13px');
+    expect((await sort.boundingBox())!.width).toBeGreaterThan(150);
     expect((await thumbnail.boundingBox())!.width).toBeGreaterThan(285);
   });
 
@@ -160,6 +164,7 @@ test.describe('mobile plan', () => {
     await page.goto(boardUrl);
     const thumbnails = page.locator('#orders .preview-list button');
     await expect(thumbnails).toHaveCount(pictures.length);
+    await expect(page.getByText('4 фото', { exact: true })).toBeVisible();
     for (const [index, picture] of pictures.entries()) {
       const thumbnail = thumbnails.nth(index);
       await expect(thumbnail.locator('img')).toHaveAttribute('src', picture.url);
@@ -167,6 +172,28 @@ test.describe('mobile plan', () => {
       await expect(page.getByRole('dialog').getByRole('img', { name: picture.alt })).toHaveAttribute('src', picture.url);
       await page.getByRole('button', { name: 'Закрыть', exact: true }).tap();
     }
+  });
+
+  test('a failed thumbnail stays visible and the full image can be retried on mobile', async ({ page }) => {
+    await page.route(apiUrl, route => route.fulfill({ json: { orders: [{
+      ...orders[0], images: [{ url: imageUrl, alt: 'Эскиз спереди' }],
+    }] } }));
+    let failed = true;
+    await page.route('**' + imageUrl, route => failed
+      ? route.fulfill({ status: 503, headers: { 'cache-control': 'no-store' } })
+      : route.fulfill(image));
+    await page.goto(boardUrl);
+    const thumbnail = page.getByRole('button', { name: 'Открыть эскиз: Azure Orbit' });
+    await expect(thumbnail.getByText('Фото не загрузилось')).toBeVisible();
+    await thumbnail.tap();
+    const viewer = page.getByRole('dialog');
+    await expect(viewer.getByText('Эскиз не загрузился')).toBeVisible();
+    failed = false;
+    await viewer.getByRole('button', { name: 'Повторить загрузку фото' }).tap();
+    await expect(viewer.getByRole('img', { name: 'Эскиз спереди' })).toHaveJSProperty('naturalWidth', 180);
+    await viewer.getByRole('button', { name: 'Закрыть', exact: true }).tap();
+    await expect(thumbnail.locator('img')).toBeVisible();
+    await expect(thumbnail.locator('img')).toHaveJSProperty('naturalWidth', 180);
   });
 });
 
@@ -193,7 +220,7 @@ test('history restore hides stale private content before a fresh 401', async ({ 
   await expect(page.getByText('Azure Orbit')).toHaveCount(0);
   await expect(page.getByRole('status').filter({ hasText: 'Загружаем' })).toBeVisible();
   releaseResponse();
-  await expect(page.getByRole('link', { name: 'Войти в CRM' })).toHaveAttribute('href', '/');
+  await expect(page.getByRole('alert')).toContainText('Откройте полную ссылку-приглашение');
   await expect(page.locator('tbody tr')).toHaveCount(0);
 });
 
@@ -202,7 +229,7 @@ test('access denied gives useful guidance, and a transient error can be retried'
   await page.route(apiUrl, route => route.fulfill({ status, json: status === 200 ? { orders: [] } : {} }));
   await page.goto(boardUrl);
   await expect(page.getByRole('alert')).toContainText('администратору');
-  await expect(page.getByRole('link', { name: 'Войти в CRM' })).toBeHidden();
+  await expect(page.getByRole('link', { name: 'Войти в CRM' })).toHaveCount(0);
   status = 500;
   await page.reload();
   await expect(page.getByRole('alert')).toContainText('Не удалось загрузить план');
@@ -235,12 +262,15 @@ test('upcoming shipping excludes returned and lost orders while all orders retai
   await expect(page.locator('tbody tr')).toHaveCount(4);
 });
 
-test('private invite can open the plan with a password and the scoped cookie survives a refresh', async ({ page }) => {
+test('mobile invite opens the standalone plan with only a password', async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ ...devices['iPhone 13'], baseURL });
+  const page = await context.newPage();
+  await page.route('**/api/production-plan/*/images/**/*', route => route.fulfill(image));
   const invite = 'a'.repeat(43);
   let attempts = 0;
   await page.route(apiUrl, async route => {
-    const cookie = await route.request().headerValue('cookie');
-    await route.fulfill(cookie?.includes('fixture-plan-session=allowed')
+    const cookies = await context.cookies(route.request().url());
+    await route.fulfill(cookies.some(cookie => cookie.name === 'fixture-plan-session' && cookie.value === 'allowed')
       ? { json: { orders } } : { status: 401, json: {} });
   });
   await page.route('**/api/production-plan/access', async route => {
@@ -251,10 +281,14 @@ test('private invite can open the plan with a password and the scoped cookie sur
     if (attempts === 1) return route.fulfill({ status: 401, json: { message: 'SERVER_SECRET_DETAIL' } });
     if (attempts === 2) return route.fulfill({ status: 429, json: {} });
     if (attempts === 3) return route.abort('failed');
-    return route.fulfill({
-      status: 204,
-      headers: { 'set-cookie': 'fixture-plan-session=allowed; Path=/api/production-plan; HttpOnly; Secure; SameSite=Strict' },
-    });
+    if (attempts === 4) return route.fulfill({ status: 204 });
+    // Seed the mocked session consistently across engines. The API tests verify Set-Cookie.
+    await context.addCookies([{
+      name: 'fixture-plan-session', value: 'allowed',
+      domain: new URL(route.request().url()).hostname, path: '/api/production-plan',
+      httpOnly: true, sameSite: 'Strict',
+    }]);
+    return route.fulfill({ status: 204 });
   });
   await page.goto(boardUrl + '#invite=' + invite);
   const password = page.getByLabel('Пароль доступа');
@@ -264,7 +298,8 @@ test('private invite can open the plan with a password and the scoped cookie sur
   await expect(password).toBeVisible();
   expect(new URL(page.url()).hash).toBe('#invite=' + invite);
   await expect(page.getByText(invite)).toHaveCount(0);
-  await expect(page.getByRole('link', { name: 'Войти в CRM' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Войти в CRM' })).toHaveCount(0);
+  await expect(page.locator('#access-form input')).toHaveCount(1);
   for (const message of ['Не удалось войти', 'Слишком много попыток', 'Не удалось связаться с CRM']) {
     await password.fill('demo password');
     await page.getByRole('button', { name: 'Открыть план' }).click();
@@ -274,13 +309,22 @@ test('private invite can open the plan with a password and the scoped cookie sur
   }
   await expect(page.getByText('SERVER_SECRET_DETAIL')).toHaveCount(0);
   await password.fill('demo password');
-  await page.getByRole('button', { name: 'Открыть план' }).click();
+  await page.getByRole('button', { name: 'Открыть план' }).tap();
+  await expect(page.getByRole('alert')).toContainText('разрешите использование файлов cookie');
+  await expect(password).toBeVisible();
+  expect(new URL(page.url()).hash).toBe('#invite=' + invite);
+  await password.fill('demo password');
+  await page.getByRole('button', { name: 'Открыть план' }).tap();
   await expect(page.locator('tbody tr')).toHaveCount(3);
+  expect(new URL(page.url()).pathname).toBe(new URL(boardUrl, 'http://localhost').pathname);
+  await expect(page.locator('.preview-list button')).toHaveCount(2);
+  await expect(page.locator('.preview-list button').last().locator('img')).toHaveJSProperty('naturalWidth', 180);
   await expect(password).toBeHidden();
   expect(new URL(page.url()).hash).toBe('');
   await page.reload();
   await expect(page.locator('tbody tr')).toHaveCount(3);
-  expect(attempts).toBe(4);
+  expect(attempts).toBe(5);
+  await context.close();
 });
 
 test('a 403 offers invite sign-in only for a valid fragment and retries the current invite on hashchange', async ({ page }) => {

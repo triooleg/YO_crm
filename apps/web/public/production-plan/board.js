@@ -90,13 +90,27 @@ function thumbnails(order) {
       : `Открыть эскиз ${index + 1} из ${order.images.length}: ${order.name}`;
     button.setAttribute('aria-label', label);
     button.setAttribute('aria-haspopup', 'dialog');
-    button.addEventListener('click', () => showPhoto(order, index));
+    button.addEventListener('click', () => showPhoto(order, index, list));
     const image = node('img');
     image.alt = '';
     image.loading = 'lazy';
-    image.addEventListener('error', () => { image.hidden = true; }, { once: true });
+    const error = node('span', 'Фото не загрузилось', 'preview-error');
+    error.hidden = true;
+    image.addEventListener('error', () => {
+      image.hidden = true;
+      error.hidden = false;
+    });
+    image.addEventListener('load', () => {
+      image.hidden = false;
+      error.hidden = true;
+    });
     image.src = design.url;
-    button.append(image);
+    button.append(image, error);
+    if (index === 0 && order.images.length > 1) {
+      const count = node('span', order.images.length + ' фото', 'preview-count');
+      count.setAttribute('aria-hidden', 'true');
+      button.append(count);
+    }
     list.append(button);
   });
   return list;
@@ -188,7 +202,6 @@ function showState(state) {
   el('access-form').hidden = state !== 'access';
   el('access-error').hidden = true;
   el('access-error').textContent = '';
-  el('login').hidden = state !== 'unauthorized' && state !== 'access';
   el('retry').hidden = state !== 'load-error';
 }
 
@@ -205,7 +218,7 @@ function clearPlan() {
   showState('loading');
 }
 
-async function loadPlan() {
+async function loadPlan(afterAccess = false) {
   currentRequest?.abort();
   const request = new AbortController();
   currentRequest = request;
@@ -222,8 +235,13 @@ async function loadPlan() {
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(15000)]),
     });
     if (request.signal.aborted) return;
-    if (response.status === 401) return showState(invite ? 'access' : 'unauthorized');
-    if (response.status === 403) return showState(invite ? 'access' : 'forbidden');
+    if (response.status === 401 || response.status === 403) {
+      showState(invite ? 'access' : response.status === 401 ? 'unauthorized' : 'forbidden');
+      if (afterAccess && invite) {
+        accessError('Не удалось открыть план. Откройте приглашение в браузере телефона и разрешите использование файлов cookie.');
+      }
+      return;
+    }
     if (!response.ok) throw new Error('Production plan request failed');
 
     const data = await response.json();
@@ -269,8 +287,7 @@ async function signInWithInvite(event) {
     });
     if (request.signal.aborted || readInvite() !== activeInvite) return;
     if (response.ok) {
-      forgetInvite();
-      await loadPlan();
+      await loadPlan(true);
     } else if (response.status === 429) {
       accessError('Слишком много попыток. Повторите позже.');
     } else if (response.status === 401 || response.status === 403) {
@@ -297,6 +314,7 @@ let zoom = 1;
 let offset = {x:0,y:0};
 const pointers = new Map();
 let gallery = [];
+let galleryPreviews = [];
 let imageIndex = 0;
 
 function updateView() {
@@ -315,10 +333,11 @@ function changeZoom(value) {
   zoom = Math.max(1, Math.min(4, value));
   updateView();
 }
-function showPhoto(order, index) {
+function showPhoto(order, index, list) {
   el('viewer-title').textContent = order.name;
   el('viewer-number').textContent = 'Заказ № ' + order.id;
   gallery = order.images;
+  galleryPreviews = list.querySelectorAll('.preview img');
   imageIndex = index;
   dialog.showModal();
   showImage();
@@ -345,6 +364,7 @@ function moveImage(step) {
 
 function clearViewer() {
   gallery = [];
+  galleryPreviews = [];
   photo.removeAttribute('src');
   photo.alt = '';
   el('viewer-title').textContent = '';
@@ -352,7 +372,15 @@ function clearViewer() {
   el('image-count').textContent = '';
 }
 
-photo.addEventListener('load', updateView);
+photo.addEventListener('load', () => {
+  if (!dialog.open) return;
+  updateView();
+  const preview = galleryPreviews[imageIndex];
+  if (preview?.hidden) {
+    preview.removeAttribute('src');
+    preview.src = photo.src;
+  }
+});
 photo.addEventListener('error', () => {
   if (!dialog.open) return;
   photo.hidden = true;
@@ -360,6 +388,12 @@ photo.addEventListener('error', () => {
 });
 el('prev-image').addEventListener('click', () => moveImage(-1));
 el('next-image').addEventListener('click', () => moveImage(1));
+const retryPhoto = el('retry-photo');
+retryPhoto.addEventListener('click', () => {
+  photo.removeAttribute('src');
+  showImage();
+  frame.focus();
+});
 dialog.addEventListener('close', () => { if (!dialog.open) clearViewer(); });
 
 frame.addEventListener('keydown', event => {
@@ -376,6 +410,7 @@ function distance() {
   return Math.hypot(first.x - second.x, first.y - second.y);
 }
 frame.addEventListener('pointerdown', event => {
+  if (event.target === retryPhoto) return;
   pointers.set(event.pointerId, {x:event.clientX,y:event.clientY});
   frame.setPointerCapture(event.pointerId);
 });
@@ -409,7 +444,7 @@ dialog.addEventListener('click', event => {
     if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
   }
 });
-el('retry').addEventListener('click', loadPlan);
+el('retry').addEventListener('click', () => loadPlan());
 el('access-form').addEventListener('submit', signInWithInvite);
 function cancelAccess() {
   accessRequest?.abort();

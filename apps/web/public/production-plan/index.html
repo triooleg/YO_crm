@@ -30,8 +30,8 @@
     </section>
     <section class="board empty" id="load-state" aria-label="Состояние загрузки">
       <p id="loading" role="status">Загружаем план производства…</p>
-      <p id="unauthorized" role="alert" hidden>Войдите в CRM и вернитесь на эту страницу.</p>
-      <p id="forbidden" role="alert" hidden>У вас нет доступа к плану производства. Обратитесь к администратору CRM.</p>
+      <p id="unauthorized" role="alert" hidden>Откройте полную ссылку-приглашение от команды, чтобы войти по паролю.</p>
+      <p id="forbidden" role="alert" hidden>Доступ к плану ограничен. Откройте полную ссылку-приглашение или обратитесь к администратору.</p>
       <p id="load-error" role="alert" hidden>Не удалось загрузить план производства.</p>
       <form id="access-form" hidden>
         <label for="access-password">Пароль доступа</label>
@@ -39,7 +39,6 @@
         <button id="access-submit" type="submit">Открыть план</button>
       </form>
       <p id="access-error" role="alert" hidden></p>
-      <a id="login" href="/" hidden>Войти в CRM</a>
       <button id="retry" type="button" hidden>Повторить</button>
       <noscript>Для просмотра плана производства требуется JavaScript.</noscript>
     </section>
@@ -75,7 +74,10 @@
     </div>
     <div id="photo-frame" tabindex="0" role="group" aria-label="Эскиз заказа" aria-describedby="viewer-help">
       <img id="viewer-photo" alt="">
-      <span id="image-error" role="status" hidden>Эскиз не загрузился</span>
+      <div id="image-error" hidden>
+        <span role="status">Эскиз не загрузился</span>
+        <button id="retry-photo" type="button">Повторить загрузку фото</button>
+      </div>
     </div>
     <p id="viewer-help">Колесо мыши или кнопки ± для увеличения. Перетащите изображение или используйте стрелки на клавиатуре, чтобы рассмотреть детали.</p>
   </dialog>
