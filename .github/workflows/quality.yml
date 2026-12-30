@@ -28,6 +28,19 @@ jobs:
       - run: docker compose --env-file .env.example -f docker-compose.backup-test.yml config --quiet
         env:
           BACKUP_TEST_API_IMAGE: yoleotard-crm-api:backup-test
+      - name: Test root-owned backup grant fixtures in isolation
+        run: |
+          docker run --rm --user 0:0 --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev \
+            --mount "type=bind,src=${GITHUB_WORKSPACE}/apps/api,dst=/workspace/apps/api,readonly" \
+            --mount "type=bind,src=${GITHUB_WORKSPACE}/packages,dst=/workspace/packages,readonly" \
+            --mount "type=bind,src=${GITHUB_WORKSPACE}/node_modules,dst=/workspace/node_modules,readonly" \
+            --workdir /workspace --entrypoint sh node:22-bookworm -ec '
+              test "$(id -u)" = 0
+              exec node --test \
+                apps/api/tests/history-operational-backup-gate.test.mjs \
+                apps/api/tests/history-operational-backup-grant.test.mjs
+            '
       - run: pnpm quality:check
       - run: python3 -m unittest discover -s scripts/tests -p 'backup_*test.py'
         env:

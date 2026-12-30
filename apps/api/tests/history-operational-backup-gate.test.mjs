@@ -8,7 +8,8 @@ import {loadTargetModule} from './overview-target-loader.mjs';
 const {BackupService}=loadTargetModule('backups/backup.service.ts');
 const {encryptSecret}=loadTargetModule('secret-box.ts');
 const hash='a'.repeat(64);
-test('operational backup gate pins and rechecks a host-issued DATA grant, refusing incomplete or consumed custody',async()=>{
+const hostFixture={skip:process.platform!=='win32'&&process.getuid()!==0?'Requires root-owned POSIX host fixture':false};
+test('operational backup gate pins and rechecks a host-issued DATA grant, refusing incomplete or consumed custody',hostFixture,async()=>{
  const directory=await mkdtemp(join(tmpdir(),'yo-history-gate-')),old=process.env.HISTORY_OPERATIONAL_GRANTS_DIR,key=process.env.SETTINGS_ENCRYPTION_KEY;
  process.env.HISTORY_OPERATIONAL_GRANTS_DIR=directory;process.env.SETTINGS_ENCRYPTION_KEY='synthetic-backup-gate-not-a-production-key';
  const now=Date.now(),context={jobId:randomUUID(),actorId:'owner',clientId:'client',sourceDigest:hash,previewDigest:hash,candidateSnapshot:hash,targetIdentity:{cluster:'123',databaseName:'synthetic',databaseOid:1},migrationSetDigest:hash};
