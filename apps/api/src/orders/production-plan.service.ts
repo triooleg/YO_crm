@@ -2,23 +2,30 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import type { Discipline, Prisma, ProductionStatus } from '@prisma/client';
 import { normalizeSalesCountry } from '../overview/sales-statistics-country';
 import { PrismaService } from '../prisma.service';
-import { orderDesignImageUrl } from './order-client-history';
 import { isOrderFileName } from './order-file-policy';
+import { isOrderImageName } from './order-image-name';
 import { hasManagedEmptyItems, parcelHasDispatchEvidence, shippingEvidence } from './order-shipping-evidence';
+import { classifyOrderSource, orderOriginSelect } from './order-source';
 import { productionCalendarDate } from './production-context';
 
 const designRoles = ['DESIGN_FRONT', 'DESIGN_BACK', 'DESIGN_GALLERY'] as const;
 const activeOrders = {
   archivedAt: null,
+  type: { notIn: ['WEBSITE_SALE'] },
   salesStatus: { notIn: ['CANCELLED', 'COMPLETED', 'REVIEW_REQUESTED'] },
   productionStatus: { notIn: ['CANCELLED'] },
+  OR: [
+    { salesStatusOption: { is: null } },
+    { salesStatusOption: { is: { baseStatus: { notIn: ['CANCELLED'] } } } },
+  ],
 } satisfies Prisma.OrderWhereInput;
 
 const shipmentFacts = { trackingNumber: true, shippedAt: true, deliveredAt: true } as const;
-const designSelect = { modelImagePath: true, externalImageUrl: true } as const;
+const designSelect = { modelImagePath: true } as const;
 const select = {
   ...designSelect,
-  id: true, number: true, sourceSystem: true, externalNumber: true, externalId: true,
+  ...orderOriginSelect,
+  number: true,
   salesStatus: true, productionStatus: true, shippingStatus: true, deliveryTrackingCode: true,
   discipline: true, country: true, deliveryAddressSet: true, requiredDeliveryAt: true,
   productionSlot: { select: { endsAt: true } },
@@ -47,7 +54,7 @@ const select = {
 
 type PlanOrder = Prisma.OrderGetPayload<{ select: typeof select }>;
 type PlanStatus = 'ready' | 'control' | 'work' | 'plan' | 'hold' | 'partial' | 'lost' | 'returned';
-type DesignLocation = { kind: 'remote'; url: string } | { kind: 'local'; directory: 'order-models' | 'order-files'; name: string };
+type DesignLocation = { directory: 'order-models' | 'order-files'; name: string };
 type Design = { kind: 'order' | 'item' | 'file'; id: string; location: DesignLocation };
 
 const sports: Record<Discipline, string> = {
@@ -59,7 +66,6 @@ const sports: Record<Discipline, string> = {
   OTHER: 'Другое',
 };
 const inWork = new Set<ProductionStatus>(['MATERIALS', 'CUTTING', 'SEWING', 'DECORATION']);
-const websiteDesignHosts = new Set(['www.yoleotard.com', 'calendar.yoleotard.com', 'yoleotard.com']);
 const imageMimeTypes: Record<string, string> = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
 
 function validatedOrderNumber(value: string | null) {
@@ -70,14 +76,7 @@ function validatedOrderNumber(value: string | null) {
 }
 
 function displayedNumber(order: PlanOrder) {
-  const number = validatedOrderNumber(order.number);
-  if (number) return number;
-  if (order.sourceSystem === 'YOLEOTARD_WEBSITE') {
-    const externalNumber = validatedOrderNumber(order.externalNumber);
-    if (externalNumber) return externalNumber;
-    if (order.externalId && /^[1-9]\d{0,19}$/.test(order.externalId)) return 'WEB-' + order.externalId;
-  }
-  return order.id;
+  return validatedOrderNumber(order.number) ?? order.id;
 }
 
 function planShippingEvidence(order: PlanOrder) {
@@ -112,7 +111,12 @@ function planShippingEvidence(order: PlanOrder) {
 }
 
 function planStatus(order: PlanOrder): PlanStatus | null {
-  if (hasManagedEmptyItems(order)) return null;
+  if (order.sourceSystem === 'YOLEOTARD_WEBSITE' || classifyOrderSource(order) === 'WEBSITE' || hasManagedEmptyItems(order)) return null;
+  const leaves = order.items.flatMap(item => item.productionStatus !== 'CANCELLED' && item.instances.length
+    ? item.instances.map(instance => instance.productionStatus)
+    : [item.productionStatus]).filter(status => status !== 'CANCELLED');
+  if (order.items.length > 0 && leaves.length === 0) return null;
+
   const dispatch = planShippingEvidence(order);
   if (dispatch.exception === 'LOST') return 'lost';
   if (dispatch.exception === 'RETURNED') return 'returned';
@@ -120,9 +124,6 @@ function planStatus(order: PlanOrder): PlanStatus | null {
   if (dispatch.partial) return 'partial';
   if (order.salesStatus === 'SHIPPED' || order.salesStatus === 'DELIVERED' || order.shippingStatus === 'DELIVERED') return null;
 
-  const leaves = order.items.flatMap(item => item.instances.length
-    ? item.instances.map(instance => instance.productionStatus)
-    : [item.productionStatus]).filter(status => status !== 'CANCELLED');
   const ready = leaves.length ? leaves.every(status => status === 'READY') : order.productionStatus === 'READY';
   if (order.productionStatus === 'ON_HOLD') return 'hold';
   if (order.salesStatus === 'READY_TO_SHIP' || order.shippingStatus === 'READY' || ready) return 'ready';
@@ -132,25 +133,17 @@ function planStatus(order: PlanOrder): PlanStatus | null {
   return 'plan';
 }
 
-function isPublicCatalogImage(value: string) {
-  const url = new URL(value);
-  return websiteDesignHosts.has(url.hostname) && !url.href.includes('?') &&
-    url.pathname.startsWith('/wp-content/uploads/') && !/%(?:2f|5c|00)/i.test(url.pathname) &&
-    /\.(?:jpe?g|png|webp|avif|gif)$/i.test(url.pathname);
-}
-
 function designLocations(order: PlanOrder): Design[] {
   const designs: Design[] = [];
-  const models = order.items.length
-    ? order.items.map(item => ({ kind: 'item' as const, id: item.id, source: item }))
-    : [{ kind: 'order' as const, id: order.id, source: order }];
+  const models = [
+    ...order.items.map(item => ({ kind: 'item' as const, id: item.id, source: item })),
+    { kind: 'order' as const, id: order.id, source: order },
+  ];
   for (const model of models) {
-    const validatedUrl = orderDesignImageUrl(model.source, order.sourceSystem);
-    if (!validatedUrl || (!model.source.modelImagePath && !isPublicCatalogImage(validatedUrl))) continue;
-    const location: DesignLocation = model.source.modelImagePath
-      ? { kind: 'local', directory: 'order-models', name: model.source.modelImagePath }
-      : { kind: 'remote', url: validatedUrl };
-    designs.push({ kind: model.kind, id: model.id, location });
+    const name = model.source.modelImagePath;
+    if (!name || !isOrderImageName(name)) continue;
+    if (model.kind === 'order' && designs.some(design => design.location.name === name)) continue;
+    designs.push({ kind: model.kind, id: model.id, location: { directory: 'order-models', name } });
   }
   const activeItemIds = new Set(order.items.map(item => item.id));
   for (const file of order.files) {
@@ -159,7 +152,7 @@ function designLocations(order: PlanOrder): Design[] {
       !Object.hasOwn(imageMimeTypes, extension) || imageMimeTypes[extension] !== file.mimeType) continue;
     designs.push({
       kind: 'file', id: file.id,
-      location: { kind: 'local', directory: 'order-files', name: file.path },
+      location: { directory: 'order-files', name: file.path },
     });
   }
   return designs;

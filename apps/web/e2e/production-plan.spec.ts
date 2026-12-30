@@ -68,7 +68,7 @@ test('desktop plan uses the CRM session and supports filtering, sorting and the 
   await page.getByRole('button', { name: /Отправка в течение 7 дней/ }).click();
   await expect(page.locator('tbody tr')).toHaveCount(1);
 
-  const thumbnail = page.getByRole('button', { name: /Открыть эскиз.*Azure Orbit/ });
+  const thumbnail = page.getByRole('button', { name: /Открыть эскиз 1.*Azure Orbit/ });
   await thumbnail.focus();
   await page.keyboard.press('Enter');
   const viewer = page.getByRole('dialog');
@@ -93,13 +93,18 @@ test.describe('mobile plan', () => {
     await page.route('**/api/production-plan/*/images/**/*', route => route.fulfill(image));
     await page.goto(boardUrl);
     await expect(page.locator('tbody tr')).toHaveCount(3);
-    const thumbnail = page.getByRole('button', { name: /Открыть эскиз.*Azure Orbit/ });
+    await page.getByRole('combobox', { name: 'Фильтр по стране' }).selectOption('Франция');
+    const thumbnail = page.getByRole('button', { name: /Открыть эскиз 1.*Azure Orbit/ });
     const firstCard = page.getByRole('row').filter({ hasText: '27-014' });
+    const alternate = firstCard.getByRole('button', { name: /Открыть эскиз 2.*Azure Orbit/ });
+    await expect(firstCard.locator('.preview-list button')).toHaveCount(2);
+    await expect(alternate.locator('img')).toHaveAttribute('src', alternateImageUrl);
     const preview = (await thumbnail.boundingBox())!;
     const card = (await firstCard.boundingBox())!;
-    expect(preview.height).toBeGreaterThanOrEqual(220);
-    expect(preview.height).toBeLessThanOrEqual(265);
-    expect(preview.width).toBeGreaterThan(card.width - 30);
+    expect(preview.y).toBeLessThan(355);
+    expect(preview.height).toBeGreaterThanOrEqual(320);
+    expect(preview.width).toBeGreaterThan(card.width - 16);
+    expect((await alternate.boundingBox())!.width).toBe(preview.width);
     await expect(thumbnail.locator('img')).toHaveCSS('object-fit', 'contain');
     for (const cell of [firstCard.getByText('Azure Orbit'), firstCard.getByText('Художественная гимнастика'), firstCard.getByText('Франция'), firstCard.getByText('19 янв')]) {
       expect((await cell.boundingBox())!.y).toBeGreaterThanOrEqual(preview.y + preview.height);
@@ -126,7 +131,17 @@ test.describe('mobile plan', () => {
     await expect(fit).toHaveText('200%');
     await page.getByRole('button', { name: 'Закрыть', exact: true }).tap();
     await expect(page.getByRole('dialog')).toBeHidden();
+    await alternate.tap();
+    await expect(page.locator('#viewer-photo')).toHaveAttribute('src', alternateImageUrl);
+    await page.getByRole('button', { name: 'Закрыть', exact: true }).tap();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    await page.setViewportSize({ width: 320, height: 660 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    await expect(page.getByRole('searchbox')).toBeVisible();
+    for (const filter of ['Фильтр по виду спорта', 'Фильтр по стране', 'Сортировка']) {
+      await expect(page.getByRole('combobox', { name: filter })).toBeVisible();
+    }
+    expect((await thumbnail.boundingBox())!.width).toBeGreaterThan(285);
   });
 });
 
@@ -134,7 +149,7 @@ test('history restore hides stale private content before a fresh 401', async ({ 
   await page.route('**/api/production-plan/*/images/**/*', route => route.fulfill(image));
   await page.route(apiUrl, route => route.fulfill({ json: { orders } }), { times: 1 });
   await page.goto(boardUrl);
-  await page.getByRole('button', { name: /Открыть эскиз.*Azure Orbit/ }).click();
+  await page.getByRole('button', { name: /Открыть эскиз 1.*Azure Orbit/ }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   let releaseResponse!: () => void;
   const waitForLoading = new Promise<void>(resolve => { releaseResponse = resolve; });

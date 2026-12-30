@@ -48,8 +48,8 @@ const slot = { endsAt: new Date('2027-01-12T00:00:00Z') };
 
 function order(id, overrides) {
   return {
-    id, number: id, archivedAt: null, sourceSystem: null, externalNumber: null, externalId: null,
-    salesStatus: 'ORDER_CONFIRMED', productionStatus: 'NOT_SCHEDULED', shippingStatus: 'NOT_READY',
+    id, number: id, type: 'CUSTOM_ORDER', archivedAt: null, sourceSystem: null, externalNumber: null, externalId: null,
+    salesStatus: 'ORDER_CONFIRMED', salesStatusOption: null, productionStatus: 'NOT_SCHEDULED', shippingStatus: 'NOT_READY',
     productionSlot: null, requiredDeliveryAt: null, discipline: null, country: null, deliveryAddressSet: false,
     modelImagePath: null, externalImageUrl: null, deliveryTrackingCode: null, shipment: null, orderShipments: [],
     files: [], items: [], _count: { items: 0 }, compositionOperations: [],
@@ -74,6 +74,7 @@ function matches(row, where = {}) {
     if (condition === null || typeof condition !== 'object') return value === condition;
     if ('notIn' in condition) return !condition.notIn.includes(value);
     if ('in' in condition) return condition.in.includes(value);
+    if ('is' in condition) return condition.is === null ? value === null : value != null && matches(value, condition.is);
     throw new Error('Unhandled filter: ' + key);
   });
 }
@@ -91,7 +92,7 @@ function project(row, select) {
 
 test('production plan HTTP filters inactive orders, returns fresh safe data, and scopes every design request', async t => {
   const ready = order('internal-ready', {
-    number: 'legacy-web', sourceSystem: 'YOLEOTARD_WEBSITE', externalNumber: '27-014', salesStatus: 'READY_TO_SHIP',
+    number: '27-014', salesStatus: 'READY_TO_SHIP',
     productionSlot: slot, requiredDeliveryAt: new Date('2027-01-14T00:00:00Z'), country: 'FR France',
     items: [item('active-item'), item('archived-item', { archivedAt: new Date(), quantity: 99, modelImagePath: 'def.png' })],
     files: [
@@ -116,10 +117,21 @@ test('production plan HTTP filters inactive orders, returns fresh safe data, and
   });
   const rows = [
     ready, split, external, order('old-active', { createdAt: new Date('2021-01-01') }),
+    order('website-type', { type: 'WEBSITE_SALE', items: [item('website-item')] }),
+    order('website-legacy', {
+      sourceSystem: 'KEYCRM', sourceAccount: 'test-keycrm', sourceLinkMode: 'IMPORTED', externalId: '101',
+      activities: [{ type: 'KEYCRM_ORDER_IMPORTED', metadata: { keycrmOrderId: 101, sourceName: 'https://yoleotard.com/' } }],
+      items: [item('legacy-item')],
+    }),
     order('lost', { salesStatus: 'SHIPPED', shippingStatus: 'LOST', productionStatus: 'READY' }),
     order('returned', { salesStatus: 'DELIVERED', shippingStatus: 'RETURNED' }),
     order('archived', { archivedAt: new Date() }), order('completed', { salesStatus: 'COMPLETED' }),
     order('cancelled', { salesStatus: 'CANCELLED' }), order('cancelled-production', { productionStatus: 'CANCELLED' }),
+    order('cancelled-option', { salesStatusOption: { baseStatus: 'CANCELLED' }, items: [item('cancelled-option-item')] }),
+    order('cancelled-items', { items: [item('cancelled-item', { productionStatus: 'CANCELLED' })] }),
+    order('cancelled-instances', {
+      items: [item('cancelled-instances-item', { instances: [{ id: 'cancelled-piece', archivedAt: null, productionStatus: 'CANCELLED' }] })],
+    }),
     order('shipped', { salesStatus: 'SHIPPED' }), order('delivered', { shippingStatus: 'DELIVERED' }),
     order('fully-covered', {
       items: [item('full-item', { quantity: 1, instances: [{ id: 'covered', archivedAt: null, productionStatus: 'READY' }] })],
@@ -179,7 +191,7 @@ test('production plan HTTP filters inactive orders, returns fresh safe data, and
     assert.equal(response.headers.get('cache-control'), 'private, no-store');
     const payload = await response.json();
     assert.deepEqual(Object.keys(payload), ['orders']);
-    assert.deepEqual(payload.orders.map(row => row.id).sort(), ['27-014', 'external', 'label', 'lost', 'old-active', 'returned', 'split'].sort());
+    assert.deepEqual(payload.orders.map(row => row.id).sort(), ['27-014', 'label', 'lost', 'old-active', 'returned', 'split'].sort());
     assert.deepEqual(payload.orders.map(row => Object.keys(row)), payload.orders.map(() => ['id', 'name', 'sport', 'qty', 'finish', 'ship', 'country', 'status', 'images']));
     assert.doesNotMatch(JSON.stringify(payload), /private|internal-ready.*legacy-web|www\.yoleotard/i);
   }
@@ -216,6 +228,17 @@ test('production plan HTTP filters inactive orders, returns fresh safe data, and
 
   const model = row.images[0].url;
   const file = row.images[1].url;
+  for (const [orderId, designId] of [
+    ['cancelled-option', 'cancelled-option-item'], ['cancelled-items', 'cancelled-item'],
+    ['cancelled-instances', 'cancelled-instances-item'],
+    ['website-type', 'website-item'], ['website-legacy', 'legacy-item'], ['external', 'external-design'],
+  ]) {
+    assert.equal((await get(basePath + '/' + orderId + '/images/item/' + designId, 'VIEWER')).status, 404);
+  }
+  ready.salesStatusOption = { baseStatus: 'CANCELLED' };
+  assert.equal((await get(model, 'VIEWER')).status, 404);
+  assert.equal((await get(file, 'VIEWER')).status, 404);
+  ready.salesStatusOption = { baseStatus: 'READY_TO_SHIP' };
   assert.equal((await get(model.replace('internal-ready', 'split'), 'VIEWER')).status, 404);
   assert.equal((await get(model.replace('active-item', 'archived-item'), 'VIEWER')).status, 404);
   assert.equal((await get(file.replace('design-file', 'general-file'), 'VIEWER')).status, 404);
@@ -225,26 +248,6 @@ test('production plan HTTP filters inactive orders, returns fresh safe data, and
   assert.equal(nonFile.status, 404);
   assert.equal(nonFile.headers.get('cache-control'), 'private, no-store');
   ready.items[0].modelImagePath = 'abc.png';
-  const externalImages = orders.find(candidate => candidate.id === 'external').images;
-  assert.equal(externalImages.length, 1);
-  const originalFetch = globalThis.fetch;
-  const catalogFetch = t.mock.method(globalThis, 'fetch', (url, options) => {
-    if (url !== 'https://www.yoleotard.com/wp-content/uploads/2026/12/design.png') return originalFetch(url, options);
-    assert.equal(options.redirect, 'error');
-    return Promise.resolve(new Response(png, { headers: { 'Content-Type': 'image/png' } }));
-  });
-  const catalog = await get(externalImages[0].url, 'VIEWER');
-  assert.equal(catalog.status, 200);
-  assert.equal(catalog.headers.get('location'), null);
-  assert.equal(catalog.headers.get('content-type'), 'image/webp');
-  assert.equal(catalog.headers.get('cache-control'), 'private, no-store');
-  assert.equal((await sharp(Buffer.from(await catalog.arrayBuffer())).metadata()).exif, undefined);
-  catalogFetch.mock.restore();
-  assert.equal((await get(externalImages[0].url.replace('external-design', 'unsafe-design'), 'VIEWER')).status, 404);
-  assert.equal((await get(externalImages[0].url.replace('external-design', 'unlisted-path'), 'VIEWER')).status, 404);
-
-  assert.equal((await get(externalImages[0].url.replace('external-design', 'unlisted-host'), 'VIEWER')).status, 404);
-
   ready.productionSlot = { endsAt: new Date('2027-01-13T00:00:00Z') };
   const refreshed = await (await get(basePath, 'VIEWER')).json();
   assert.equal(refreshed.orders.find(candidate => candidate.id === '27-014').finish, '2027-01-13');

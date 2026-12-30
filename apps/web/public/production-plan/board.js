@@ -74,26 +74,32 @@ function orderImages(order) {
   });
 }
 
-function thumbnail(order) {
-  const [first] = order.images;
-  if (!first) {
+function thumbnails(order) {
+  if (!order.images.length) {
     const placeholder = node('span', '', 'garment preview');
     placeholder.setAttribute('aria-hidden', 'true');
     return placeholder;
   }
 
-  const button = node('button', '', 'garment preview');
-  button.type = 'button';
-  button.setAttribute('aria-label', 'Открыть эскиз: ' + order.name);
-  button.setAttribute('aria-haspopup', 'dialog');
-  button.addEventListener('click', () => showPhoto(order));
-  const image = node('img');
-  image.alt = '';
-  image.loading = 'lazy';
-  image.addEventListener('error', () => { image.hidden = true; }, { once: true });
-  image.src = first.url;
-  button.append(image);
-  return button;
+  const list = node('div', '', 'preview-list');
+  order.images.forEach((design, index) => {
+    const button = node('button', '', 'garment preview');
+    button.type = 'button';
+    const label = order.images.length === 1
+      ? 'Открыть эскиз: ' + order.name
+      : `Открыть эскиз ${index + 1} из ${order.images.length}: ${order.name}`;
+    button.setAttribute('aria-label', label);
+    button.setAttribute('aria-haspopup', 'dialog');
+    button.addEventListener('click', () => showPhoto(order, index));
+    const image = node('img');
+    image.alt = '';
+    image.loading = 'lazy';
+    image.addEventListener('error', () => { image.hidden = true; }, { once: true });
+    image.src = design.url;
+    button.append(image);
+    list.append(button);
+  });
+  return list;
 }
 
 function render() {
@@ -114,7 +120,7 @@ function render() {
     const wrap = node('div', '', 'order');
     const names = node('div');
     names.append(node('span', '№ ' + order.id, 'order-number'), node('span', statuses[order.status], 'badge ' + order.status), node('div', order.name, 'order-name'));
-    wrap.append(thumbnail(order), names);
+    wrap.append(thumbnails(order), names);
     summary.append(wrap);
     const sportCell = node('td', order.sport, 'sport');
     sportCell.dataset.mobile = 'Вид спорта';
@@ -309,11 +315,11 @@ function changeZoom(value) {
   zoom = Math.max(1, Math.min(4, value));
   updateView();
 }
-function showPhoto(order) {
+function showPhoto(order, index) {
   el('viewer-title').textContent = order.name;
   el('viewer-number').textContent = 'Заказ № ' + order.id;
   gallery = order.images;
-  imageIndex = 0;
+  imageIndex = index;
   dialog.showModal();
   showImage();
   el('close').focus();

@@ -80,37 +80,39 @@ test('plan names and image alt text never include free-text design names', async
   assert.equal(generic.name, 'Заказ');
 });
 
-test('website designs require a raster catalog path and an empty query on an approved host', async () => {
-  const urls = [
-    'https://www.yoleotard.com/wp-content/uploads/2027/one.jpg',
-    'https://calendar.yoleotard.com/wp-content/uploads/2027/two.webp',
-    'https://yoleotard.com/wp-content/uploads/three.PNG',
-    'https://www.yoleotard.com/design.png',
-    'https://www.yoleotard.com/wp-content/uploads/design.svg',
-    'https://www.yoleotard.com/wp-content/uploads/design.png?size=small',
-    'https://www.yoleotard.com/wp-content/uploads/design.png?',
-    'https://cdn.yoleotard.com/wp-content/uploads/design.png',
-    'https://www.yoleotard.com/wp-content/uploads/%2e%2e/design.png',
-    'https://www.yoleotard.com/wp-content/uploads/sub%2fdesign.png',
+test('plan keeps images of each costume and an additional order-wide design', async () => {
+  const items = [
+    item({ id: 'first-costume', modelImagePath: 'abc.png' }),
+    item({ id: 'second-costume', modelImagePath: 'def.png' }),
   ];
-  const [row] = await list(order({
-    sourceSystem: 'YOLEOTARD_WEBSITE',
-    items: urls.map((externalImageUrl, index) => item({ id: 'site-' + index, externalImageUrl })),
-  }));
-  assert.deepEqual(row.images.map(image => image.url.split('/').at(-1)), ['site-0', 'site-1', 'site-2']);
+  const [row] = await list(order({ items, modelImagePath: 'bad.png' }));
+  assert.deepEqual(row.images.map(image => image.url.split('/images/')[1]), [
+    'item/first-costume', 'item/second-costume', 'order/internal',
+  ]);
+  const [sharedCover] = await list(order({ items, modelImagePath: 'abc.png' }));
+  assert.equal(sharedCover.images.length, 2);
 });
 
-test('only recognized order numbers reach id and alt, with a numeric website ID or internal ID as fallback', async () => {
+test('a manual order for a website-sourced client remains visible', async () => {
+  const [row] = await list(order({
+    sourceSystem: null,
+    client: { source: 'WEBSITE', country: 'FR' },
+    activities: [{ type: 'ORDER_CREATED', metadata: { source: 'MANUAL', sourceBasis: 'CLIENT_SOURCE_AT_CREATION' } }],
+  }));
+  assert.equal(row.id, '27-014');
+});
+
+test('only recognized order numbers reach id and alt, with an internal ID fallback', async () => {
   const internalId = 'cmj9cctqh0000q00g1o12e345';
   const sensitive = 'PERSONAL-NUMBER 179 EUR client@private.invalid';
   const base = order({
-    id: internalId, number: sensitive, sourceSystem: 'YOLEOTARD_WEBSITE',
+    id: internalId, number: sensitive, sourceSystem: 'KEYCRM',
     externalNumber: sensitive, externalId: '22732', country: sensitive,
     items: [item({ modelImagePath: 'abc.png' })],
   });
   for (const [changes, expected] of [
-    [{}, 'WEB-22732'],
-    [{ externalNumber: '26-26-0001' }, '26-26-0001'],
+    [{}, internalId],
+    [{ number: '26-26-0001' }, '26-26-0001'],
     [{ number: 'YO-2026-1945722', externalNumber: 'WEB-88' }, 'YO-2026-1945722'],
     [{ externalNumber: '12345678901', externalId: 'not-numeric' }, internalId],
     [{ externalId: '9'.repeat(21) }, internalId],
