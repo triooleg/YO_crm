@@ -1,0 +1,151 @@
+#board {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+#board .board-header {
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--white);
+}
+
+#orders {
+  display: grid;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+#orders > tr {
+  --card-accent: #a99cdd;
+  grid-template-areas:
+    "order order"
+    "finish shipping"
+    "sport quantity"
+    "country country";
+  align-items: stretch;
+  gap: 9px 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--card-accent);
+  border-radius: 12px;
+  background: var(--white);
+  box-shadow: 0 2px 8px #2918500d;
+}
+
+#orders > tr:has(.badge.ready) { --card-accent: #73b79a; }
+#orders > tr:has(.badge.work) { --card-accent: #9d82e7; }
+#orders > tr:has(.badge.control, .badge.hold) { --card-accent: #d9a65b; }
+#orders > tr:has(.badge.partial) { --card-accent: #84a9de; }
+#orders > tr:has(.badge.returned, .badge.lost) { --card-accent: #d8909e; }
+
+#orders .order-cell {
+  grid-area: order;
+}
+
+#orders .order {
+  gap: 8px;
+}
+
+/* The existing order summary follows its photo list in the desktop table. */
+#orders .order > div:last-child {
+  order: -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 8px;
+  padding: 1px 2px 0;
+}
+
+#orders .order-number {
+  margin-right: 0;
+}
+
+#orders .order-name {
+  flex-basis: 100%;
+  margin-top: 0;
+  font-size: 18px;
+  line-height: 1.2;
+}
+
+#orders .badge {
+  padding: 3px 7px;
+  border-radius: 999px;
+  white-space: normal;
+}
+
+#orders .preview-list {
+  gap: 6px;
+}
+
+#orders .preview-list > .preview {
+  border-radius: 10px;
+}
+
+/* The fourth and fifth table cells are the readiness and shipping dates. */
+#orders > tr > td:nth-child(4),
+#orders > tr > td:nth-child(5) {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f7f5fc;
+}
+
+#orders > tr > td:nth-child(4) { grid-area: finish; }
+#orders > tr > td:nth-child(5) { grid-area: shipping; }
+
+#orders > tr > td:nth-child(5):has(.day.soon) {
+  border-color: #efdabc;
+  background: #fff7e9;
+}
+
+#orders td[data-mobile]::before {
+  font-weight: 500;
+  line-height: 1.25;
+}
+
+#orders .sport {
+  grid-area: sport;
+  padding-left: 2px;
+}
+
+#orders .quantity {
+  grid-area: quantity;
+  padding-left: 2px;
+}
+
+#orders .country {
+  grid-area: country;
+  padding: 6px 2px 0;
+  border-top: 1px solid var(--line);
+}
+
+#orders .country::before {
+  display: inline;
+  margin-right: 8px;
+}
+
+#board .board-footer {
+  border: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #orders {
+    animation: plan-cards-arrive 220ms ease-out both;
+  }
+
+  #orders .preview img {
+    transition: opacity 140ms ease-out;
+  }
+
+  #orders .preview:active img {
+    opacity: .8;
+  }
+}
+
+@keyframes plan-cards-arrive {
+  from { opacity: .7; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}

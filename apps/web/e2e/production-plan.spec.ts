@@ -92,7 +92,15 @@ test.describe('mobile plan', () => {
     await page.route(apiUrl, route => route.fulfill({ json: { orders } }));
     await page.route('**/api/production-plan/*/images/**/*', route => route.fulfill(image));
     await page.goto(boardUrl);
-    await expect(page.locator('tbody tr')).toHaveCount(3);
+    const cards = page.locator('#orders tr');
+    await expect(cards).toHaveCount(3);
+    await expect(cards.first()).toHaveCSS('border-radius', '12px');
+    const firstBounds = (await cards.first().boundingBox())!;
+    expect((await cards.nth(1).boundingBox())!.y - firstBounds.y - firstBounds.height).toBeGreaterThanOrEqual(10);
+    await expect(page.locator('#orders')).toHaveCSS('animation-name', 'none');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await expect(page.locator('#orders')).toHaveCSS('animation-name', 'plan-cards-arrive');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.getByRole('combobox', { name: 'Фильтр по стране' }).selectOption('Франция');
     const thumbnail = page.getByRole('button', { name: /Открыть эскиз 1.*Azure Orbit/ });
     const firstCard = page.getByRole('row').filter({ hasText: '27-014' });
@@ -106,12 +114,20 @@ test.describe('mobile plan', () => {
     await expect(alternate.locator('img')).toHaveAttribute('src', alternateImageUrl);
     const preview = (await thumbnail.boundingBox())!;
     const card = (await firstCard.boundingBox())!;
-    expect(preview.y).toBeLessThan(355);
+    expect(preview.y + preview.height).toBeLessThan(page.viewportSize()!.height);
     expect(preview.height).toBeGreaterThanOrEqual(320);
-    expect(preview.width).toBeGreaterThan(card.width - 16);
+    expect(preview.width).toBeGreaterThanOrEqual(card.width - 20);
     expect((await alternate.boundingBox())!.width).toBe(preview.width);
     await expect(thumbnail.locator('img')).toHaveCSS('object-fit', 'contain');
-    for (const cell of [firstCard.getByText('Azure Orbit'), firstCard.getByText('Художественная гимнастика'), firstCard.getByText('Франция'), firstCard.getByText('19 янв')]) {
+    const header = (await firstCard.getByText('Azure Orbit').boundingBox())!;
+    expect(header.y + header.height).toBeLessThan(preview.y);
+    const finish = (await firstCard.getByRole('cell').nth(3).boundingBox())!;
+    const ship = (await firstCard.getByRole('cell').nth(4).boundingBox())!;
+    expect(finish.y).toBe(ship.y);
+    expect(finish.x).toBeLessThan(ship.x);
+    const category = (await firstCard.getByText('Художественная гимнастика').boundingBox())!;
+    expect(ship.y + ship.height).toBeLessThan(category.y);
+    for (const cell of [firstCard.getByText('Художественная гимнастика'), firstCard.getByText('Франция'), firstCard.getByText('19 янв')]) {
       expect((await cell.boundingBox())!.y).toBeGreaterThanOrEqual(preview.y + preview.height);
     }
     await thumbnail.tap();
