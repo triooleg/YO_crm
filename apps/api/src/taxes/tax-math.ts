@@ -31,7 +31,17 @@ export function monthsBetween(from:string,to:string):string[] {
  const result:string[]=[];let current=from;while(current<=to){result.push(current);const d=new Date(current+'-01T00:00:00Z');d.setUTCMonth(d.getUTCMonth()+1);current=d.toISOString().slice(0,7);}return result;
 }
 export type Wage={version:string;from:string;to:string;minor:number;source:string;verifiedAt:string};
-export const WAGE_CATALOG:readonly Wage[]=[{version:'UA-MIN-WAGE-2026-v1',from:'2026-01-01',to:'2027-01-01',minor:864700,source:'https://tax.gov.ua/media-tsentr/novini/999526.html',verifiedAt:'2026-10-19'}];
+export const WAGE_CATALOG: readonly Wage[] = [
+ {version:'UA-MIN-WAGE-2026-v1',from:'2026-01-01',to:'2027-01-01',minor:864700,source:'https://tax.gov.ua/media-tsentr/novini/999526.html',verifiedAt:'2026-10-19'},
+ {
+  version:'UA-MIN-WAGE-2027-v1',
+  from:'2027-01-01',
+  to:'2028-01-01',
+  minor:954600,
+  source:'https://tax.gov.ua/media-tsentr/novini/1081917.html',
+  verifiedAt:'2027-01-01',
+ },
+];
 export function wageFor(date:string):Wage|null {dateOnly(date);return WAGE_CATALOG.find(w=>w.from<=date&&date<w.to)??null;}
 export type PolicyRules={group:2|3;unifiedMode:'PERCENT'|'FIXED';unifiedRateBps:number;fixedUnifiedMinor:number|null;fixedUnifiedWageRateBps?:number|null;militaryRateBps:number;esvRateBps:number};
 export function monthlyAmount(component:Component,month:string,policy:PolicyRules):{amountMinor:number|null;basis:unknown} {

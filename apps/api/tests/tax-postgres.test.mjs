@@ -7,6 +7,7 @@ const require=createRequire(import.meta.url);
 const {PrismaClient}=require('@prisma/client');
 const {TaxesService}=loadTax('taxes.service.ts');
 const {HistoricalNbuService}=loadTax('historical-nbu.service.ts');
+const {WAGE_CATALOG}=loadTax('tax-math.ts');
 const {rows}=loadTax('tax-store.ts');
 const {parseHistoricalRate}=loadTax('historical-nbu.service.ts');
 const url=process.env.TAX_TEST_DATABASE_URL;
@@ -226,11 +227,34 @@ test('PostgreSQL real tax service, lifecycle, constraints, rollback, CAS and ret
    assert.equal(JSON.stringify((await query(`SELECT * FROM "TaxPeriod" WHERE id=$1`,june.id))[0].closedSnapshot),closedSnapshot);for(const sibling of siblings){assert.equal((await query(`SELECT sum("amountMinor")::bigint total FROM "TaxEntry" WHERE "rootId"=$1 AND "periodId"=$2 AND kind IN('FINALIZE','REVERSE','RESTORE','ADJUST')`,sibling.id,june.id))[0].total,sibling.component==='UNIFIED'?600:120);}
    const manual=await cmd({grossMinor:12000,incomeDate:'2026-06-02',postingPeriod:'2026-11',evidence:'owner reviewed restored closed income'});await assert.rejects(restarted.confirmSource(root.id,manual,{id:actor.id,role:'ACCOUNTANT'}),/прав/);await restarted.confirmSource(root.id,manual,actor);assert.equal(JSON.stringify((await query(`SELECT * FROM "TaxPeriod" WHERE id=$1`,june.id))[0].closedSnapshot),closedSnapshot);
   });
-  await t.test('monthly ESV independent of orders, future base pending, no stale2026 carry',async()=>{
+  await t.test('monthly ESV uses the official 2027 basis and keeps unknown 2028 pending',async()=>{
    await service.catchUpMonthly(new Date('2026-06-15'));const monthly=await query(`SELECT e.* FROM "TaxEntry" e JOIN "TaxEntry" r ON e."rootId"=r.id WHERE r."sourceKey"='month:2026-05:ESV' AND e.kind='FINALIZE'`);assert.equal(monthly.length,1);assert.equal(monthly[0].amountMinor,190234);
    await service.catchUpMonthly(new Date('2026-06-15'));assert.equal((await query(`SELECT id FROM "TaxEntry" WHERE "operationKey"=$1`,monthly[0].operationKey)).length,1);
-   await service.catchUpMonthly(new Date('2027-01-02'));const unknown=await query(`SELECT * FROM "TaxEntry" WHERE "sourceKey"='month:2027-01:ESV'`);assert.equal(unknown.length,1);assert.equal((await query(`SELECT id FROM "TaxEntry" WHERE "rootId"=$1 AND kind='FINALIZE'`,unknown[0].id)).length,0);
-   await assert.rejects(service.closePeriod('2027-01',{operationKey:prefix+':close-unknown',expectedRevision:(await query(`SELECT revision FROM "TaxPeriod" WHERE month='2027-01'`))[0].revision,completenessEvidence:'reviewed'},actor),/ожидающие/);
+   const wageIndex=WAGE_CATALOG.findIndex(wage=>wage.version==='UA-MIN-WAGE-2027-v1');
+   assert.notEqual(wageIndex,-1);
+   const [wage]=WAGE_CATALOG.splice(wageIndex,1);
+   const januaryDate=new Date('2027-01-02');
+   const januaryPeriod=async()=>(await query(`SELECT "policyId", snapshot FROM "TaxPeriod" WHERE month='2027-01'`))[0];
+   const januaryAccrual=()=>query(`SELECT e."amountMinor", e.snapshot FROM "TaxEntry" e JOIN "TaxEntry" r ON e."rootId"=r.id WHERE r."sourceKey"='month:2027-01:ESV' AND e.kind='FINALIZE'`);
+   let opening;
+   try {
+    await service.catchUpMonthly(januaryDate);
+    opening=await januaryPeriod();
+    assert.equal(opening.snapshot.wage,null);
+    assert.equal(opening.snapshot.policy.group,3);
+    assert.equal((await januaryAccrual()).length,0);
+   } finally {
+    WAGE_CATALOG.splice(wageIndex,0,wage);
+   }
+   await service.catchUpMonthly(januaryDate);
+   await service.catchUpMonthly(januaryDate);
+   const january=await januaryAccrual();
+   assert.equal(january.length,1);
+   assert.equal(january[0].amountMinor,210012);
+   assert.deepEqual(january[0].snapshot.basis.wage,wage);
+   assert.deepEqual(await januaryPeriod(),opening);
+   await service.catchUpMonthly(new Date('2028-01-02'));const unknown=await query(`SELECT * FROM "TaxEntry" WHERE "sourceKey"='month:2028-01:ESV'`);assert.equal(unknown.length,1);assert.equal((await query(`SELECT id FROM "TaxEntry" WHERE "rootId"=$1 AND kind='FINALIZE'`,unknown[0].id)).length,0);
+   await assert.rejects(service.closePeriod('2028-01',{operationKey:prefix+':close-unknown',expectedRevision:(await query(`SELECT revision FROM "TaxPeriod" WHERE month='2028-01'`))[0].revision,completenessEvidence:'reviewed'},actor),/ожидающие/);
   });
  }finally{await db.$disconnect();}
 });

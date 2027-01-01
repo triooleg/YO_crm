@@ -5,25 +5,30 @@ const { policyImpactPreview } = loadTax('tax-policy-preview.ts');
 const math = loadTax('tax-math.ts');
 const { TaxesService } = loadTax('taxes.service.ts');
 const current = { id:'history', effectiveFrom:'2026-05-01', state:'PUBLISHED', group:3, unifiedMode:'PERCENT', unifiedRateBps:500, fixedUnifiedMinor:null, militaryRateBps:100, esvRateBps:2200, snapshot:{} };
-const formula = { expectedRevision:2, effectiveFrom:'2027-01-01', group:2, unifiedMode:'FIXED', unifiedRateBps:0, fixedUnifiedMinor:null, fixedUnifiedWageRateBps:2000, militaryRateBps:1000, esvRateBps:2200, transitionEvidence:'Owner-approved future group transition; official wage unresolved' };
+const formula = { expectedRevision:2, effectiveFrom:'2027-01-01', group:2, unifiedMode:'FIXED', unifiedRateBps:0, fixedUnifiedMinor:null, fixedUnifiedWageRateBps:2000, militaryRateBps:1000, esvRateBps:2200, transitionEvidence:'Synthetic transition evidence' };
 const now = new Date('2026-10-19T12:00:00Z');
 
-test('future group2 January wage formula previews without an invented fixed sum and remains pending official basis', () => {
+test('group 2 previews the verified 2027 basis and flags an unknown year', () => {
   const result = policyImpactPreview(formula,2,[current],[],now);
   assert.equal(result.publicationBlocked,false);
-  assert.deepEqual(result.reasons.map(r=>r.code),['OFFICIAL_BASIS_PENDING']);
+  assert.deepEqual(result.reasons,[]);
+  const nextYear=policyImpactPreview({...formula,effectiveFrom:'2028-01-01'},2,[current],[],now);
+  assert.equal(nextYear.publicationBlocked,false);
+  assert.deepEqual(nextYear.reasons.map(r=>r.code),['OFFICIAL_BASIS_PENDING']);
 });
 
-test('formula uses January wage for unified/military and month wage for ESV; unknown 2027 is never fabricated', () => {
-  for (const component of ['UNIFIED','MILITARY','ESV']) assert.equal(math.monthlyAmount(component,'2027-01',formula).amountMinor,null);
-  // Synthetic test-only evidence: not a statutory 2027 value and never persisted.
+test('formula uses January wage for unified and military taxes and monthly wage for ESV', () => {
+  assert.equal(math.monthlyAmount('UNIFIED','2027-01',formula).amountMinor,190920);
+  assert.equal(math.monthlyAmount('UNIFIED','2027-01',{...formula,fixedUnifiedWageRateBps:1000}).amountMinor,95460);
+  for (const component of ['UNIFIED','MILITARY','ESV']) assert.equal(math.monthlyAmount(component,'2028-01',formula).amountMinor,null);
+  // Synthetic evidence for a future year with differing January and February wages.
   const originalLength = math.WAGE_CATALOG.length;
-  math.WAGE_CATALOG.push({version:'SYNTHETIC-JAN',from:'2027-01-01',to:'2027-02-01',minor:1000000,source:'synthetic-test',verifiedAt:'2027-01-01'}, {version:'SYNTHETIC-FEB',from:'2027-02-01',to:'2028-01-01',minor:1200000,source:'synthetic-test',verifiedAt:'2027-02-01'});
+  math.WAGE_CATALOG.push({version:'SYNTHETIC-JAN',from:'2028-01-01',to:'2028-02-01',minor:1000000,source:'synthetic-test',verifiedAt:'2028-01-01'}, {version:'SYNTHETIC-FEB',from:'2028-02-01',to:'2029-01-01',minor:1200000,source:'synthetic-test',verifiedAt:'2028-02-01'});
   try {
-    assert.equal(math.monthlyAmount('UNIFIED','2027-02',formula).amountMinor,200000);
-    assert.equal(math.monthlyAmount('MILITARY','2027-02',formula).amountMinor,100000);
-    assert.equal(math.monthlyAmount('ESV','2027-02',formula).amountMinor,264000);
-    assert.equal(math.monthlyAmount('UNIFIED','2027-02',{...formula,fixedUnifiedWageRateBps:1}).amountMinor,100);
+    assert.equal(math.monthlyAmount('UNIFIED','2028-02',formula).amountMinor,200000);
+    assert.equal(math.monthlyAmount('MILITARY','2028-02',formula).amountMinor,100000);
+    assert.equal(math.monthlyAmount('ESV','2028-02',formula).amountMinor,264000);
+    assert.equal(math.monthlyAmount('UNIFIED','2028-02',{...formula,fixedUnifiedWageRateBps:1}).amountMinor,100);
   } finally { math.WAGE_CATALOG.splice(originalLength); }
 });
 
@@ -47,7 +52,8 @@ function publicationStore() {
   return {state,service:new TaxesService({$transaction:async(fn)=>fn(tx)},{} )};
 }
 
-test('authoritative future publication persists formula and immutable policy snapshots without resolving future wages',async()=>{
+test('authoritative publication persists the formula without changing prior snapshots',async t=>{
+  t.mock.timers.enable({apis:['Date'],now});
   const {state,service}=publicationStore(),prior=structuredClone(state.policies[0]);
   const command={...formula,operationKey:'synthetic-future-formula'};
   const saved=await service.publishPolicy(command,{id:'synthetic-owner',role:'OWNER'});
@@ -55,7 +61,7 @@ test('authoritative future publication persists formula and immutable policy sna
   assert.equal(saved.futurePolicies[0].fixedUnifiedMinor,null);
   assert.equal(saved.futurePolicies[0].fixedUnifiedWageRateBps,2000);
   assert.equal(saved.futurePolicies[0].snapshot.fixedUnifiedWageRateBps,2000);
-  assert.equal(saved.futurePolicies[0].snapshot.officialBasisPending,true);
+  assert.equal(saved.futurePolicies[0].snapshot.officialBasisPending,false);
   assert.deepEqual(state.policies[0],prior);
   assert.equal(saved.revision,3);
   const replay=await service.publishPolicy(command,{id:'synthetic-owner',role:'OWNER'});
@@ -75,14 +81,16 @@ test('formula validation rejects ambiguous modes and sentinels; signatures bind 
   assert.equal(policyImpactPreview({...formula,effectiveFrom:'2026-10-01'},2,[current],[],now).publicationBlocked,true);
 });
 
-test('2026 and legacy fixed policy math is unchanged; absent/new-null formula remain equivalent',async()=>{
+test('2026 and legacy fixed policy math is unchanged; absent/new-null formula remain equivalent',async t=>{
+  t.mock.timers.enable({apis:['Date'],now});
   const legacy={group:2,unifiedMode:'FIXED',unifiedRateBps:0,fixedUnifiedMinor:170000,militaryRateBps:1000,esvRateBps:2200};
   assert.equal(math.monthlyAmount('UNIFIED','2026-12',legacy).amountMinor,170000);
   assert.equal(math.monthlyAmount('UNIFIED','2026-12',{...legacy,fixedUnifiedWageRateBps:null}).amountMinor,170000);
   assert.equal(math.monthlyAmount('MILITARY','2026-12',legacy).amountMinor,86470);
   assert.equal(math.monthlyAmount('ESV','2026-12',legacy).amountMinor,190234);
   assert.equal(math.monthlyAmount('ESV','2026-12',current).amountMinor,190234);
-  assert.equal(math.monthlyAmount('UNIFIED','2027-01',legacy).amountMinor,null);
+  assert.equal(math.monthlyAmount('UNIFIED','2027-01',legacy).amountMinor,170000);
+  assert.equal(math.monthlyAmount('UNIFIED','2028-01',legacy).amountMinor,null);
   for(const bad of [0,2001,-1,1.5])assert.equal(math.monthlyAmount('UNIFIED','2026-12',{...formula,fixedUnifiedWageRateBps:bad}).amountMinor,null);
   const {service}=publicationStore();const saved=await service.publishPolicy({...legacy,expectedRevision:2,operationKey:'legacy-future-fixed',effectiveFrom:'2027-01-01',transitionEvidence:'synthetic transition evidence'},{id:'owner',role:'OWNER'});
   assert.equal(saved.futurePolicies[0].fixedUnifiedMinor,170000);assert.equal(saved.futurePolicies[0].fixedUnifiedWageRateBps,null);

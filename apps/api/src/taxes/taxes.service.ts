@@ -7,6 +7,7 @@ import { allocation, allow, assertTaxExpenseMutable, audit, cas, config, entry, 
 import { decryptSecret, encryptSecret } from '../secret-box';
 import { lookupMonobankReceipt } from './monobank-receipt';
 import { policyImpactPreview } from './tax-policy-preview';
+import { correctableOpenMonth, periodPolicy, type OpenMonthCorrection } from './tax-open-month-correction';
 import type { TaxPolicyPreviewInput, TaxOrderEstimate, TaxOrderCompleteness } from '../finance/finance-fiscal.types';
 import { FinancePeriodCache, type FinancePeriodRequest, type FinancePeriodResult } from '../finance/finance-period-cache';
 import { readRetryableFinanceSnapshot } from '../finance/finance-cache-retry';
@@ -17,6 +18,7 @@ export type CaptureOptions={createIfMissing?:boolean;receiptConfirmed?:boolean;e
 type CashData={payments:{id:string;amountMinor:number;currency:string;receivedAt:Date|string}[];expenses:{id:string;amountMinor:number;currency:string;incurredAt:Date|string}[];links:{expenseId:string}[]};
 type CalculationResult={from:string;through:string;finalized:number;retried:number;deferred:number};
 type CalculationState={id:string;status:'RUNNING'}|{id:string;status:'COMPLETED';result:CalculationResult}|{id:string;status:'FAILED';reason:'SETTINGS_CHANGED'|'CALCULATION_FAILED'};
+type CorrectedPeriod = TaxPeriod & { correctedPolicy?: TaxPolicy | null };
 class TaxCalculationInterrupted extends ConflictException {
  constructor(){super('Настройки налогового учёта изменились. Расчёт остановлен');}
 }
@@ -56,6 +58,37 @@ export class TaxesService {
    return policyImpactPreview(d,c.revision,policies,periods);
   },{isolationLevel:'RepeatableRead',timeout:30000});
  }
+ async openMonthCorrectionPreview(actor: Actor) {
+  if (actor.role !== 'OWNER') throw new ForbiddenException('Недостаточно прав для коррекции политики');
+  return this.prisma.$transaction(async tx => {
+   const c = await config(tx);
+   const { period, effectiveFrom } = await correctableOpenMonth(tx, c);
+   return { effectiveFrom, periodRevision: period.revision, settingsRevision: c.revision };
+  }, { isolationLevel:'RepeatableRead', timeout:30000 });
+ }
+ async correctOpenMonth(d: Command & OpenMonthCorrection, actor: Actor) {
+  if (actor.role !== 'OWNER') throw new ForbiddenException('Недостаточно прав для коррекции политики');
+  const evidence = reason(d.evidence);
+  dateOnly(d.effectiveFrom);
+  if (!Number.isSafeInteger(d.expectedPeriodRevision) || d.expectedPeriodRevision < 0) fail('Укажите ревизию периода');
+  if (!Number.isSafeInteger(d.unifiedWageRateBps) || d.unifiedWageRateBps < 1 || d.unifiedWageRateBps > 2000) fail('Ставка единого налога должна быть больше 0% и не выше 20%');
+  return this.command('TAX_OPEN_MONTH_POLICY_CORRECTION', d, actor, true, async (tx, c) => {
+   const { period, policy, effectiveFrom } = await correctableOpenMonth(tx, c);
+   if (d.effectiveFrom !== effectiveFrom || period.revision !== d.expectedPeriodRevision) {
+    throw new ConflictException('Дата или период изменились. Повторите проверку');
+   }
+   const snapshot = { actorId:actor.id, operationKey:d.operationKey, transitionEvidence:evidence,
+    correctedPeriodId:period.id, priorPolicyId:policy.id, correctedPeriodRevision:period.revision };
+   const corrected = (await one<TaxPolicy>(tx, `INSERT INTO "TaxPolicy"
+    (id,"effectiveFrom","group","unifiedMode","unifiedRateBps","fixedUnifiedWageRateBps","militaryRateBps","esvRateBps",snapshot)
+    VALUES($1,$2,2,'FIXED',0,$3,1000,2200,$4::jsonb) RETURNING *`,
+    randomUUID(), effectiveFrom, d.unifiedWageRateBps, json(snapshot)))!;
+   const next = { ...c, revision:c.revision+1 };
+   await tx.appSetting.upsert({where:{section_key:{section:'taxes',key:'config'}},create:{section:'taxes',key:'config',value:next},update:{value:next}});
+   await this.accrueMonth(tx, period, corrected, actor.id);
+   return this.settingsIn(tx);
+  });
+ }
  async saveSettings(d:Command&{enabled:boolean},actor:Actor){return this.command('TAX_SETTINGS',d,actor,true,async(tx,c)=>{
   if(typeof d.enabled!=='boolean')fail('Укажите состояние учёта');if(d.enabled&&!await one(tx,`SELECT id FROM "TaxPolicy" WHERE state='PUBLISHED' AND "effectiveFrom"=$1`,ACCOUNTING_START))fail('Сначала опубликуйте начальную политику');
   const next={enabled:d.enabled,revision:c.revision+1,accountingStartDate:ACCOUNTING_START};await tx.appSetting.upsert({where:{section_key:{section:'taxes',key:'config'}},create:{section:'taxes',key:'config',value:next},update:{value:next}});return this.settingsIn(tx);
@@ -89,10 +122,13 @@ export class TaxesService {
    const next={...c,revision:c.revision+1};await tx.appSetting.upsert({where:{section_key:{section:'taxes',key:'config'}},create:{section:'taxes',key:'config',value:next},update:{value:next}});return this.settingsIn(tx);
   });
  }
- private async period(tx:Tx,month:string):Promise<TaxPeriod>{
+ private async period(tx:Tx,month:string):Promise<CorrectedPeriod>{
   monthKey(month);if(month<ACCOUNTING_START.slice(0,7))fail('До начала учёта начисления запрещены');
   await tx.$executeRawUnsafe('SELECT pg_advisory_xact_lock(hashtext($1))','tax-period:'+month);
-  const existing=await one<TaxPeriod>(tx,`SELECT * FROM "TaxPeriod" WHERE month=$1`,month);if(existing)return existing;
+  const existing=await one<CorrectedPeriod>(tx,`SELECT p.*, to_jsonb(c) AS "correctedPolicy" FROM "TaxPeriod" p
+   LEFT JOIN "TaxPolicy" c ON c.state='PUBLISHED' AND c."effectiveFrom"=p.month||'-01'
+    AND c.snapshot->>'correctedPeriodId'=p.id AND c.snapshot->>'priorPolicyId'=p."policyId"
+   WHERE p.month=$1`,month);if(existing)return existing;
   const p=await one<TaxPolicy>(tx,`SELECT * FROM "TaxPolicy" WHERE state='PUBLISHED' AND "effectiveFrom"<=$1 ORDER BY "effectiveFrom" DESC LIMIT 1`,month+'-01');if(!p)throw new ConflictException('Для месяца нет утверждённой политики');
   return (await one<TaxPeriod>(tx,`INSERT INTO "TaxPeriod"(id,month,"policyId",snapshot) VALUES($1,$2,$3,$4::jsonb) RETURNING *`,randomUUID(),month,p.id,json({policy:p,accountingStartDate:ACCOUNTING_START,coverageStart:month===ACCOUNTING_START.slice(0,7)?ACCOUNTING_START:month+'-01',wage:WAGE_CATALOG.find(w=>w.from<=month+'-01'&&month+'-01'<w.to)??null,januaryWage:WAGE_CATALOG.find(w=>w.from<=month.slice(0,4)+'-01-01'&&month.slice(0,4)+'-01-01'<w.to)??null})))!;
  }
@@ -104,7 +140,7 @@ export class TaxesService {
   const incomeDate=kyivDate(p.receivedAt);
   if(!roots.length&&(!c.enabled||options.createIfMissing===false||p.voidedAt||incomeDate<ACCOUNTING_START))return;
   let targets=roots;
-  if(!targets.length){const period=await this.period(tx,incomeDate.slice(0,7));const policy=period.snapshot.policy as TaxPolicy;targets=[];
+  if(!targets.length){const period=await this.period(tx,incomeDate.slice(0,7));const policy=periodPolicy(period,period.correctedPolicy);targets=[];
    for(const comp of ['UNIFIED','MILITARY'] as Component[]){if((comp==='UNIFIED'&&policy.unifiedMode==='FIXED')||(comp==='MILITARY'&&policy.group===2))continue;
     const sourceKey=`payment:${p.id}:${comp}`;targets.push(await entry(tx,{periodId:period.id,policyId:policy.id,paymentId:p.id,orderId:p.orderId,component:comp,kind:'ROOT',sourceKey,operationKey:'root:'+sourceKey,snapshot:{incomeDate,originalAmountMinor:p.amountMinor,originalCurrency:p.currency,policy,receiptConfirmed:options.receiptConfirmed===true&&['OWNER','ADMIN','ACCOUNTANT'].includes(options.confirmedByRole??''),confirmedByRole:options.confirmedByRole??null,evidence:options.evidence??null}}, {sourceKey}));
    }
@@ -128,17 +164,33 @@ export class TaxesService {
  }
  async catchUpMonthly(now=new Date(),actorId?:string,revision?:number){
   await this.prisma.$transaction(async tx=>{await lockConfig(tx);const c=await this.assertCalculationConfig(tx,revision);if(!c.enabled)return;
-   for(const month of monthsBetween(ACCOUNTING_START.slice(0,7),kyivDate(now).slice(0,7))){const period=await this.period(tx,month);const p=period.snapshot.policy as TaxPolicy;
-    for(const comp of COMPONENTS){if((comp==='UNIFIED'&&p.unifiedMode!=='FIXED')||(comp==='MILITARY'&&p.group!==2))continue;
-     const sourceKey=`month:${month}:${comp}`;let root=await one<TaxEntry>(tx,`SELECT * FROM "TaxEntry" WHERE "sourceKey"=$1`,sourceKey);
-     if(!root){root=await entry(tx,{periodId:period.id,policyId:p.id,component:comp,kind:'ROOT',sourceKey,operationKey:'root:'+sourceKey,snapshot:{month,policy:p}}, {sourceKey});await audit(tx,actorId,'TAX_MONTHLY_CAPTURE',root.id,{month,component:comp});}
-     if(await one(tx,`SELECT id FROM "TaxEntry" WHERE "rootId"=$1 AND kind='FINALIZE'`,root.id))continue;
-     const computed=monthlyAmount(comp,month,p);if(computed.amountMinor===null||period.state==='CLOSED')continue;
-     const e=await entry(tx,{...this.rootFields(root),kind:'FINALIZE',operationKey:'finalize:'+root.id,amountMinor:computed.amountMinor,snapshot:{...computed,confirmed:true,month,rounding:'half-up kopecks'}}, {rootId:root.id,...computed,operationKey:'finalize:'+root.id} as Row & {operationKey:string});
-     await audit(tx,actorId,'TAX_MONTHLY_FINALIZE',e.id,e);
-    }
+   for(const month of monthsBetween(ACCOUNTING_START.slice(0,7),kyivDate(now).slice(0,7))){
+    const period=await this.period(tx,month);
+    await this.accrueMonth(tx,period,periodPolicy(period,period.correctedPolicy),actorId);
    }
   },{timeout:30000});
+ }
+ private async accrueMonth(tx: Tx, period: TaxPeriod, policy: TaxPolicy, actorId?: string) {
+  const { month } = period;
+  for (const component of COMPONENTS) {
+   if ((component === 'UNIFIED' && policy.unifiedMode !== 'FIXED') || (component === 'MILITARY' && policy.group !== 2)) continue;
+   const sourceKey = `month:${month}:${component}`;
+   let root = await one<TaxEntry>(tx, `SELECT * FROM "TaxEntry" WHERE "sourceKey"=$1`, sourceKey);
+   if (!root) {
+    root = await entry(tx, { periodId:period.id, policyId:policy.id, component, kind:'ROOT', sourceKey,
+     operationKey:'root:'+sourceKey, snapshot:{ month, policy } }, { sourceKey });
+    await audit(tx, actorId, 'TAX_MONTHLY_CAPTURE', root.id, { month, component });
+   }
+   if (await one(tx, `SELECT id FROM "TaxEntry" WHERE "rootId"=$1 AND kind='FINALIZE'`, root.id)) continue;
+   const computed = monthlyAmount(component, month, policy);
+   if (computed.amountMinor === null || period.state === 'CLOSED') continue;
+   const operationKey = 'finalize:'+root.id;
+   const snapshot = { ...computed, confirmed:true, month, rounding:'half-up kopecks',
+    ...(root.policyId !== policy.id ? { valuationPolicy:policy } : {}) };
+   const finalized = await entry(tx, { ...this.rootFields(root), kind:'FINALIZE', operationKey,
+    amountMinor:computed.amountMinor, snapshot }, { rootId:root.id, ...computed, operationKey });
+   await audit(tx, actorId, 'TAX_MONTHLY_FINALIZE', finalized.id, finalized);
+  }
  }
  private async root(tx:Tx,id:string){const r=await one<TaxEntry>(tx,`SELECT * FROM "TaxEntry" WHERE id=$1 AND kind='ROOT'`,id);if(!r)throw new NotFoundException('Начисление не найдено');return r;}
  private async source(tx:Tx,rootId:string){return one<TaxEntry>(tx,`SELECT * FROM "TaxEntry" WHERE "rootId"=$1 AND kind='SOURCE' ORDER BY sequence DESC LIMIT 1`,rootId);}
@@ -496,7 +548,8 @@ export class TaxesService {
   }
    for(const draft of drafts){if(!lookups.adjustedDraftIds.has(draft.id)){pendingCount++;pendingStatuses.push({draftId:draft.id,rootId:draft.rootId,status:'DRAFT_CORRECTION_PENDING'});}}
   pendingCount+=unappliedBackfillCount;
-  for(const period of periods){const policy=period.snapshot.policy as TaxPolicy;for(const c of COMPONENTS){if(c==='UNIFIED'&&policy.unifiedMode!=='FIXED'||c==='MILITARY'&&policy.group!==2)continue;if(!entries.some(e=>e.kind==='ROOT'&&e.sourceKey===`month:${period.month}:${c}`)){pendingCount++;pendingStatuses.push({month:period.month,component:c,status:'MONTHLY_GENERATION_PENDING'});}}}
+  const corrections=new Map(policies.filter(p=>p.snapshot?.correctedPeriodId).map(p=>[p.snapshot.correctedPeriodId,p]));
+  for(const period of periods){const policy=periodPolicy(period,corrections.get(period.id));for(const c of COMPONENTS){if(c==='UNIFIED'&&policy.unifiedMode!=='FIXED'||c==='MILITARY'&&policy.group!==2)continue;if(!entries.some(e=>e.kind==='ROOT'&&e.sourceKey===`month:${period.month}:${c}`)){pendingCount++;pendingStatuses.push({month:period.month,component:c,status:'MONTHLY_GENERATION_PENDING'});}}}
   const roundingReconciliation:Row[]=[];
   for(const period of periods)for(const comp of ['UNIFIED','MILITARY'] as Component[]){const latest=new Map<string,TaxEntry>();for(const e of related){if(e.component===comp&&e.snapshot.lifecycle&&e.snapshot.originalPayment&&e.snapshot.incomeDate?.slice(0,7)===period.month)latest.set(e.rootId!,e);}
    const valued=[...latest.values()].filter(e=>!e.snapshot.originalPayment.voidedAt&&!e.snapshot.excludedBeforeStart);if(!valued.length)continue;

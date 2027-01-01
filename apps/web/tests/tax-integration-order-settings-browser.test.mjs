@@ -32,6 +32,14 @@ test('order/settings integration through real React UI and browser navigation', 
       const chunks = []; for await (const chunk of req) chunks.push(chunk);
       calls.push({ path: url.pathname, method: req.method, body: chunks.length ? JSON.parse(Buffer.concat(chunks)) : undefined });
       if (url.pathname === '/api/finance/taxes/settings') return send(settings);
+      if (url.pathname === '/api/finance/taxes/monobank/settings') return send({ configured: false, sourceAccount: '' });
+      if (url.pathname === '/api/finance/taxes/policies/open-month-correction') {
+        if (req.method === 'GET') return send({ effectiveFrom: '2027-01-01', periodRevision: 1, settingsRevision: settings.revision });
+        const corrected = { ...policy, id: 'synthetic-january-policy', group: 2, effectiveFrom: '2027-01-01', unifiedMode: 'FIXED',
+          fixedUnifiedWageRateBps: 2000, unifiedRateBps: 0, militaryRateBps: 1000 };
+        Object.assign(settings, { currentPolicy: corrected, policies: [policy, corrected], revision: 8 });
+        return send(settings);
+      }
       if (url.pathname === '/api/finance/taxes/policies/preview') { if (previewDelay) await new Promise(resolve => setTimeout(resolve, previewDelay)); return send({ previewRevision, fieldSignature: 'synthetic-signature', affectedPeriods: [{ month: '2026-11', state: 'OPEN', used: false }, { month: '2026-12', state: 'CLOSED', used: true }], publicationBlocked: previewBlocked, reasons: previewBlocked ? [{ code: 'USED_POLICY_CONFLICT', month: '2026-12' }] : [] }); }
       if (url.pathname === '/api/finance/taxes/policies') return send(settings);
       if (url.pathname.startsWith('/api/finance/taxes/orders/')) { await orderResponseGate; return send({ orderId: fixture.id, incomplete: false, entries: [], estimate, completeness: { incomplete: false, missing: [], accruedUahMinor: 60000 } }, failOrder ? 503 : 200); }
@@ -115,9 +123,9 @@ test('order/settings integration through real React UI and browser navigation', 
     const preview = calls.find(call => call.path.endsWith('/policies/preview'));
     assert.equal(preview.body.expectedRevision, 7); assert.equal('operationKey' in preview.body, false);
     await page.getByLabel('Подтверждаю дату действия новой версии: 2026-11-01', { exact: true }).check();
-    await expect(page.locator('button[type=submit]')).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Сохранить версию', exact: true })).toBeEnabled();
     await page.getByLabel('Единый налог, %', { exact: true }).fill('6');
-    await expect(page.locator('button[type=submit]')).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Сохранить версию', exact: true })).toBeDisabled();
     await expect(page.getByText('2026-12', { exact: true })).toHaveCount(0);
   });
   await t.test('blocked or stale policy impact cannot publish; late preview is discarded', async () => {
@@ -125,18 +133,18 @@ test('order/settings integration through real React UI and browser navigation', 
     previewBlocked = true; await editor();
     await page.getByRole('button', { name: 'Предпросмотр влияния политики', exact: true }).click();
     await expect(page.getByRole('alert').filter({ hasText: 'Ограничения' })).toBeVisible();
-    await expect(page.locator('button[type=submit]')).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Сохранить версию', exact: true })).toBeDisabled();
     previewBlocked = false; previewRevision = 8; await editor();
     await page.getByRole('button', { name: 'Предпросмотр влияния политики', exact: true }).click();
     await expect(page.getByRole('alert').filter({ hasText: 'Версия изменилась' })).toBeVisible();
-    await expect(page.locator('button[type=submit]')).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Сохранить версию', exact: true })).toBeDisabled();
     previewRevision = 7; previewDelay = 300; await editor();
     const requested = page.waitForRequest(request => request.url().endsWith('/policies/preview'));
     await page.getByRole('button', { name: 'Предпросмотр влияния политики', exact: true }).click(); await requested;
     await page.getByLabel(/^Действует с/).fill('2026-12-01');
     await page.waitForTimeout(350);
     await expect(page.getByText('Ревизия предпросмотра', { exact: false })).toHaveCount(0);
-    await expect(page.locator('button[type=submit]')).toBeDisabled(); previewDelay = 0;
+    await expect(page.getByRole('button', { name: 'Сохранить версию', exact: true })).toBeDisabled(); previewDelay = 0;
     assert.equal(calls.filter(call => call.path === '/api/finance/taxes/policies').length, 0);
   });
   await t.test('pending tax response leaves fixed totals, receipts and finance actions usable without a guessed estimate', async () => {
@@ -377,6 +385,37 @@ test('order/settings integration through real React UI and browser navigation', 
       await expect(page.getByText(/20% × официальная МЗП на 1 января 2027/)).toBeVisible();
       await expect(page.getByRole('button', { name: 'Запланировать смену группы', exact: true })).toHaveCount(0);
     } finally { settings.futurePolicies = []; }
+  });
+  await t.test('owner can correct an eligible month after explicit confirmation on a narrow screen', async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${base}/?section=settings&tab=taxes`);
+    await page.getByRole('tab', { name: 'Управление', exact: true }).click();
+    await page.getByRole('button', { name: 'Исправить группу в открытом месяце', exact: true }).click();
+    const submit = page.getByRole('button', { name: 'Применить коррекцию', exact: true });
+    await expect(submit).toBeDisabled();
+    const rate = page.getByLabel(/^Единый налог, % МЗП на 1 января/);
+    const confirm = page.getByRole('checkbox', { name: 'Подтверждаю переход и ставку по документу ДПС' });
+    await rate.fill('21');
+    await page.getByLabel('Реквизиты подтверждения ДПС без персональных данных').fill('Тестовый документ подтверждает 2 группу с 01.01.2027');
+    await confirm.check();
+    await expect(submit).toBeDisabled();
+    await rate.fill('20');
+    await expect(confirm).not.toBeChecked();
+    await confirm.check();
+    await submit.click();
+    await expect(page.getByText('Коррекция сохранена.', { exact: false })).toBeVisible();
+    const request = calls.findLast(call => call.path.endsWith('/open-month-correction') && call.method === 'POST');
+    assert.equal(request.body.effectiveFrom, '2027-01-01');
+    assert.equal(request.body.expectedRevision, 7);
+    assert.equal(request.body.expectedPeriodRevision, 1);
+    assert.equal(request.body.unifiedWageRateBps, 2000);
+    Object.assign(settings, { currentPolicy: policy, policies: [policy], revision: 7 });
+    const correctionRequests = calls.filter(call => call.path.endsWith('/open-month-correction')).length;
+    await page.goto(`${base}/?section=settings&tab=taxes&role=ADMIN`);
+    await page.getByRole('tab', { name: 'Управление', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Обновить налоги', exact: true }).last()).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Исправить группу в открытом месяце', exact: true })).toHaveCount(0);
+    assert.equal(calls.filter(call => call.path.endsWith('/open-month-correction')).length, correctionRequests);
   });
   assert.deepEqual(errors, []); assert.deepEqual(blocked, []);
 });

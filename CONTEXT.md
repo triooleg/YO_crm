@@ -488,6 +488,11 @@ rate. The current approved scheme is group3 without VAT: 5% unified tax and 1%
 military levy against actual receipts; ESV is monthly and independent of orders.
 A future group2 policy uses fixed monthly unified tax and its distinct military
 levy formula. A new policy never revalues used historical periods.
+An owner can register a confirmed transition to group2 in the current open
+first month of a quarter when the ledger contains only the common ESV
+obligation and no tax settlements. The new policy references the opening
+period and its original policy. New entries use the corrected policy and
+preserve the opening snapshot and previously posted ESV.
 
 A TaxPeriod freezes the policy and statutory bases for its month and can retain
 an immutable closing snapshot. A TaxEntry root identifies one Payment/component

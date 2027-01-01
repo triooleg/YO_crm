@@ -13,6 +13,12 @@ export class TaxMonobankReceiptDto {
  @IsOptional() @IsString() @MaxLength(253) @Matches(/^[^\r\n]+$/) merchantReference?:string;
 }
 export class TaxSettingsDto extends TaxCommandDto { @IsBoolean() enabled!:boolean; }
+export class TaxOpenMonthCorrectionDto extends TaxCommandDto {
+ @Matches(/^\d{4}-(01|04|07|10)-01$/) effectiveFrom!:string;
+ @IsInt() @Min(0) expectedPeriodRevision!:number;
+ @IsInt() @Min(1) @Max(2000) unifiedWageRateBps!:number;
+ @IsString() @MaxLength(4000) evidence!:string;
+}
 export class TaxPolicyDto extends TaxCommandDto {
  @Matches(/^\d{4}-\d{2}-\d{2}$/) effectiveFrom!:string;
  @IsIn([2,3]) group!:2|3;

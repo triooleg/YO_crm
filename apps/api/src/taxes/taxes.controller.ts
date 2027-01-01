@@ -5,6 +5,7 @@ import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { SessionGuard } from '../auth/session.guard';
 import { TaxesService } from './taxes.service';
+import { TaxOpenMonthCorrectionDto } from './taxes.dto';
 import { TaxAllocationDto, TaxBackfillApplyDto, TaxBackfillPreviewDto, TaxCloseDto, TaxCommandDto, TaxConfirmSourceDto, TaxCorrectionDto, TaxExemptionDto, TaxMonobankReceiptDto, TaxMonobankSettingsDto, TaxPolicyDto, TaxPolicyPreviewDto, TaxReasonDto, TaxReportDto, TaxSettingsDto, TaxSettlementCorrectionDto, TaxSettlementDto } from './taxes.dto';
 type AuthRequest=Request&{user:User};
 @Controller('finance/taxes') @UseGuards(SessionGuard,RolesGuard) @Roles('OWNER','ADMIN','ACCOUNTANT')
@@ -16,6 +17,8 @@ export class TaxesController {
  @Header('Cache-Control','no-store') @Post('settings') @Roles('OWNER','ADMIN') saveSettings(@Body() d:TaxSettingsDto,@Req() req:AuthRequest){return this.taxes.saveSettings(d,req.user);}
  @Header('Cache-Control','no-store') @Post('policies') @Roles('OWNER','ADMIN') policy(@Body() d:TaxPolicyDto,@Req() req:AuthRequest){return this.taxes.publishPolicy(d,req.user);}
  @Header('Cache-Control','no-store') @Post('policies/preview') @Roles('OWNER','ADMIN') policyPreview(@Body() d:TaxPolicyPreviewDto,@Req() req:AuthRequest){return this.taxes.policyPreview(d,req.user);}
+ @Header('Cache-Control','no-store') @Get('policies/open-month-correction') @Roles('OWNER') openMonthCorrectionPreview(@Req() req:AuthRequest){return this.taxes.openMonthCorrectionPreview(req.user);}
+ @Header('Cache-Control','no-store') @Post('policies/open-month-correction') @Roles('OWNER') correctOpenMonth(@Body() d:TaxOpenMonthCorrectionDto,@Req() req:AuthRequest){return this.taxes.correctOpenMonth(d,req.user);}
  @Header('Cache-Control','no-store') @Get('report') report(@Query() d:TaxReportDto,@Req() req:AuthRequest){return this.taxes.report(d,req.user);}
  @Header('Cache-Control','no-store') @Post('calculate') @HttpCode(202) calculate(@Req() req:AuthRequest){return this.taxes.startCalculation(req.user);}
  @Header('Cache-Control','no-store') @Get('calculate/:id') calculationStatus(@Param('id') id:string,@Req() req:AuthRequest){return this.taxes.calculationStatus(id,req.user);}

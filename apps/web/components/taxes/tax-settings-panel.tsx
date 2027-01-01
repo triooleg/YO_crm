@@ -103,6 +103,42 @@ export function TaxSettingsPanel({ role }: { role: string }) {
   if (!canReadTaxes(role)) return null;
   return <SettingsContent role={role} key={role} />;
 }
+function OpenMonthCorrection({ refresh }: { refresh: () => void }) {
+  const resource = useTaxResource(signal => taxApi.openMonthCorrectionPreview(signal), 'open-month-correction');
+  const mutation = useTaxMutation();
+  const [rate, setRate] = useState('');
+  const [evidence, setEvidence] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const preview = resource.error ? undefined : resource.data;
+  const unifiedWageRateBps = parseTaxMinor(rate);
+  const ready = preview && !resource.loading && confirmed && evidence.trim() && unifiedWageRateBps !== null
+    && unifiedWageRateBps > 0 && unifiedWageRateBps <= 2000;
+  if (saved) return <Alert color="teal">{ui.openMonthCorrectionSaved}</Alert>;
+  if (!preview) return <Stack gap="sm">
+    {resource.loading ? <TaxLoading {...resource} /> : <Alert color="yellow">{ui.openMonthCorrectionUnavailable}</Alert>}
+    <Button variant="light" onClick={resource.refresh} disabled={resource.loading}>{ui.retry}</Button>
+  </Stack>;
+  return <form onSubmit={async event => {
+    event.preventDefault();
+    if (!ready || unifiedWageRateBps === null || mutation.busy) return;
+    const input = { effectiveFrom:preview.effectiveFrom, expectedRevision:preview.settingsRevision,
+      expectedPeriodRevision:preview.periodRevision, unifiedWageRateBps, evidence:evidence.trim() };
+    if (await mutation.run('correct-open-month', input, operationKey => taxApi.correctOpenMonth({...input,operationKey}))) {
+      setSaved(true);
+      refresh();
+    }
+  }}><Fieldset legend={ui.openMonthCorrection} disabled={mutation.busy}><Stack gap="sm">
+    <Text size="sm">{ui.openMonthCorrectionHint}</Text>
+    <Group gap="md"><Badge>{ui.group2}</Badge><Text size="sm">{ui.effectiveFrom} {preview.effectiveFrom}</Text>
+      <Text size="sm">{ui.components.MILITARY} 10% · {ui.components.ESV} 22%</Text></Group>
+    <TextInput required label={ui.unifiedWageRate} inputMode="decimal" value={rate} onChange={e => {setRate(e.currentTarget.value);setConfirmed(false);}} />
+    <TextInput required maxLength={4000} label={ui.openMonthCorrectionEvidence} value={evidence} onChange={e => {setEvidence(e.currentTarget.value);setConfirmed(false);}} />
+    <Checkbox label={ui.openMonthCorrectionConfirm} checked={confirmed} onChange={e => setConfirmed(e.currentTarget.checked)} />
+    <TaxFeedback error={mutation.error} />
+    <Button type="submit" disabled={!ready} loading={mutation.busy}>{ui.openMonthCorrectionSave}</Button>
+  </Stack></Fieldset></form>;
+}
 function MonobankSettings() {
   const resource = useTaxResource(signal => taxApi.monobankSettings(signal), 'monobank');
   const [account, setAccount] = useState<string | null>(null);
@@ -163,7 +199,9 @@ function SettingsContent({ role }: { role: string }) {
         <Tabs.Panel value="history" pt="md"><TaxSection title={integrationUi.policyHistory}><PolicyHistory policies={settings.policies} currentId={settings.currentPolicy?.id} /></TaxSection></Tabs.Panel>
         <Tabs.Panel value="future" pt="md"><TaxSection title={integrationUi.futurePolicies}>{settings.futurePolicies.length ? settings.futurePolicies.map(policy => <PolicyLabel key={policy.id} policy={policy} />) : <Text size="sm">{ui.noRows}</Text>}</TaxSection></Tabs.Panel>
         <Tabs.Panel value="sources" pt="md"><TaxSection title={ui.wage}><Text size="sm">{ui.wageFormula}</Text>{!settings.wageCatalog.length && <Alert color="yellow">{ui.wageMissing}</Alert>}{settings.wageCatalog.map((wage, i) => <Stack gap={4} key={i}><Text size="sm">{taxAmount(wage.minor)} · {wage.from ?? '—'} / {wage.to ?? '—'}</Text>{taxEvidenceUrl(wage.source) && <Anchor href={taxEvidenceUrl(wage.source)} target="_blank" rel="noopener noreferrer">{ui.source}</Anchor>}<TaxSnapshot value={wage} /></Stack>)}</TaxSection></Tabs.Panel>
-        {canManageTaxes(role) && <Tabs.Panel value="manage" pt="md"><Accordion variant="separated" value={policyOpen} onChange={setPolicyOpen}><Accordion.Item value="policy"><Accordion.Control>{integrationUi.updateTaxes}</Accordion.Control><Accordion.Panel><PolicyEditor key={`${settings.revision}-${draft.key}`} planned={draft.planned} settings={settings} refresh={resource.refresh} /></Accordion.Panel></Accordion.Item></Accordion></Tabs.Panel>}
+        {canManageTaxes(role) && <Tabs.Panel value="manage" pt="md"><Accordion variant="separated" value={policyOpen} onChange={setPolicyOpen}><Accordion.Item value="policy"><Accordion.Control>{integrationUi.updateTaxes}</Accordion.Control><Accordion.Panel><PolicyEditor key={`${settings.revision}-${draft.key}`} planned={draft.planned} settings={settings} refresh={resource.refresh} /></Accordion.Panel></Accordion.Item>
+          {role === 'OWNER' && (settings.currentPolicy?.group === 3 || policyOpen === 'open-month') && <Accordion.Item value="open-month"><Accordion.Control>{ui.openMonthCorrection}</Accordion.Control><Accordion.Panel>{policyOpen === 'open-month' && <OpenMonthCorrection refresh={resource.refresh} />}</Accordion.Panel></Accordion.Item>}
+        </Accordion></Tabs.Panel>}
       </Tabs>
       {!canManageTaxes(role) && <Text size="sm" c="dimmed">{integrationUi.readOnly}</Text>}
     </>}

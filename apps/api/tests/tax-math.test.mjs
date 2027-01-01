@@ -20,14 +20,16 @@ test('May boundary uses Europe/Kyiv and valid calendar dates',()=>{
  assert.throws(()=>m.dateOnly('2026-02-30'));assert.throws(()=>m.monthKey('2026-13'));
  assert.deepEqual(Array.from(m.monthsBetween('2026-11','2027-01')),['2026-11','2026-12','2027-01']);
 });
-test('monthly ESV full1902.34 without orders; unknown2027 never borrows2026',()=>{
+test('monthly ESV uses the official basis for each year',()=>{
  const p={group:3,unifiedMode:'PERCENT',unifiedRateBps:500,fixedUnifiedMinor:null,militaryRateBps:100,esvRateBps:2200};
  assert.equal(m.monthlyAmount('ESV','2026-05',p).amountMinor,190234);
- assert.equal(m.monthlyAmount('ESV','2027-01',p).amountMinor,null);
+ assert.equal(m.monthlyAmount('ESV','2027-01',p).amountMinor,210012);
+ assert.equal(m.monthlyAmount('ESV','2027-12',p).amountMinor,210012);
+ assert.equal(m.monthlyAmount('ESV','2028-01',p).amountMinor,null);
  const g2={...p,group:2,unifiedMode:'FIXED',unifiedRateBps:0,fixedUnifiedMinor:170000,militaryRateBps:1000};
  assert.equal(m.monthlyAmount('UNIFIED','2026-05',g2).amountMinor,170000);
  assert.equal(m.monthlyAmount('MILITARY','2026-05',g2).amountMinor,86470);
- assert.equal(m.monthlyAmount('MILITARY','2027-01',g2).amountMinor,null);
+ assert.equal(m.monthlyAmount('MILITARY','2027-01',g2).amountMinor,95460);
  assert.equal(p.unifiedRateBps,500);
 });
 test('historical rational conversion preserves exact decimal and rejects invalid/unsafe money',()=>{

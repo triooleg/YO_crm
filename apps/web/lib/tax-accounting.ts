@@ -18,6 +18,8 @@ export type TaxOrderReport = { orderId: string; incomplete: boolean; entries: Ta
 export type TaxBackfill = { token: string; count: number; unreconciledCount: number; payments: { id: string; orderId: string; amountMinor: number; currency: string; receivedAt: string; missingRate: boolean }[]; currencyTotals: unknown; pendingRates: unknown };
 export type TaxCommand = { expectedRevision: number; operationKey: string };
 export type TaxPolicyInput = Pick<TaxPolicy, 'effectiveFrom' | 'group' | 'unifiedMode' | 'unifiedRateBps' | 'fixedUnifiedMinor' | 'fixedUnifiedWageRateBps' | 'militaryRateBps' | 'esvRateBps'> & { transitionEvidence?: string; supersedesId?: string };
+export type OpenTaxMonthPreview = { effectiveFrom: string; periodRevision: number; settingsRevision: number };
+export type OpenTaxMonthCorrection = TaxCommand & { effectiveFrom: string; expectedPeriodRevision: number; unifiedWageRateBps: number; evidence: string };
 export type TaxSettlementInput = { component: TaxComponent; expenseId?: string; categoryId?: string; amountMinor?: number; incurredAt?: string; notes?: string };
 export type TaxFinanceOptions = { options: { categories: { id: string; name: string; active?: boolean }[] }; table: { rows: { id: string; date: string; categoryName: string; notes: string | null; originalAmountMinor: number; originalCurrency: string; orderId: string | null; shipmentId: string | null }[] } };
 export type TaxNavigate = (section: 'orders', context: Record<string, string>) => void;
@@ -86,6 +88,8 @@ export function createTaxApi(fetcher: typeof fetch = fetch) {
     enable: (input: { enabled: boolean } & TaxCommand) => request<TaxSettings>('/settings', 'POST', input),
     policyPreview: (input: TaxPolicyInput & { expectedRevision: number }, signal?: AbortSignal) => request<TaxPolicyPreviewResponse>('/policies/preview', 'POST', input, signal),
     policy: (input: TaxPolicyInput & TaxCommand) => request<TaxSettings>('/policies', 'POST', input),
+    openMonthCorrectionPreview: (signal?: AbortSignal) => request<OpenTaxMonthPreview>('/policies/open-month-correction', 'GET', undefined, signal),
+    correctOpenMonth: (input: OpenTaxMonthCorrection) => request<TaxSettings>('/policies/open-month-correction', 'POST', input),
     report: (month: string, range: TaxRange, signal?: AbortSignal) => request<TaxReport>(`/report?${new URLSearchParams(taxBounds(month, range))}`, 'GET', undefined, signal),
     order: (orderId: string, signal?: AbortSignal) => request<TaxOrderReport>(`/orders/${encodeURIComponent(orderId)}`, 'GET', undefined, signal),
     preview: (input: { from: string; to: string }) => request<TaxBackfill>('/backfill/preview', 'POST', input),
