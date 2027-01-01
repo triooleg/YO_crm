@@ -1,7 +1,18 @@
 import { BadRequestException } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
+import type { ErrorRequestHandler } from "express";
 
 const MAX_ORDER_FILE_BYTES = 5 * 1024 * 1024;
+const fileSizeMessage = "Размер файла должен быть до 5 МБ";
+
+export const orderFileUploadPath = /^\/api\/orders\/[^/]+\/files\/?$/i;
+export const orderFileBodyError: ErrorRequestHandler = (error, request, response, next) => {
+  if (request.method === "POST" && error.type === "entity.too.large") {
+    response.status(413).json({ message: fileSizeMessage });
+    return;
+  }
+  next(error);
+};
 const MIME_EXTENSIONS: Record<string, string> = {
   "image/jpeg": "jpg",
   "image/png": "png",
@@ -43,7 +54,7 @@ export function decodeOrderFile(payload: OrderFilePayload) {
     throw new BadRequestException("Некорректное содержимое файла");
   }
   const content = Buffer.from(encoded, "base64");
-  if (!content.length || content.length > MAX_ORDER_FILE_BYTES) throw new BadRequestException("Размер файла должен быть до 5 МБ");
+  if (!content.length || content.length > MAX_ORDER_FILE_BYTES) throw new BadRequestException(fileSizeMessage);
   if (!hasSignature(content, mimeType)) throw new BadRequestException("Содержимое файла не соответствует заявленному формату");
   return { originalName, mimeType, content };
 }

@@ -38,6 +38,7 @@ import { orderMeasurementState } from "../lib/order-measurement-state";
 import { isContiguousOrderPage, ORDER_PAGE_SIZES, type OrderPageSize, paginateOrders, parseOrderPaginationState } from "../lib/order-pagination";
 import { defaultOrderSort, nextOrderSort, sortOrders } from "../lib/order-sort.mjs";
 import { orderDeliveryErrorMessage } from "../lib/order-delivery-errors";
+import { prepareOrderFile } from "../lib/order-file-upload";
 import { hasUsableDeliveryAddress } from "../lib/order-delivery-address";
 import { parseOrderPriceMinor } from "../lib/order-price";
 import { MeasurementPanel } from "./measurement-panel";
@@ -424,11 +425,14 @@ export function OrdersDashboard({ role, onNavigate, onWebsiteOrderReviewed }: Pr
     for (const file of files) {
       try {
         const mimeType = file.type || (/\.ai$/i.test(file.name) ? "application/illustrator" : "");
-        const data = await fileToData(file);
+        const data = await fileToData(await prepareOrderFile(file, mimeType));
         await request(`/orders/${orderId}/files`, { method: "POST", body: JSON.stringify({ name: file.name, mimeType, data }) });
       } catch (reason) {
-        if (files.length === 1 && reason instanceof Error) throw reason;
-        failedFiles.push(file.name);
+        const message = reason instanceof Error && "status" in reason && reason.status === 413
+          ? ui.orderFileSizeLimit
+          : reason instanceof Error ? reason.message : ui.error;
+        if (files.length === 1) throw new Error(message);
+        failedFiles.push(`${file.name} (${message})`);
       }
     }
     if (failedFiles.length < files.length) await refreshAfterMutation(orderId);
@@ -1082,7 +1086,7 @@ function OrderDesignAddModal({order,request,onClose,onSaved}:{order:OrderDetail;
 
 function uniqueOrderAthletes(order:Order){const values=[order.athlete,...order.items.map(item=>item.athlete)].filter((athlete):athlete is NonNullable<Order["athlete"]>=>Boolean(athlete));return [...new Map(values.map(athlete=>[athlete.id,athlete])).values()]}
 
-function fileToData(file: File) { return new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = reject; reader.readAsDataURL(file); }); }
+function fileToData(file: Blob) { return new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = reject; reader.readAsDataURL(file); }); }
 
 function OrderDesignEditModal({order,item,request,onClose,onSaved}:{order:Order;item:Order["items"][number];request:(path:string,init?:RequestInit)=>Promise<unknown>;onClose:()=>void;onSaved:()=>Promise<void>}){
   const [imagePreviewOpen,setImagePreviewOpen]=useState(false);

@@ -945,7 +945,7 @@ function OrderFilesCard({ order, onUpload, onArchive, className }: { order: Expa
         }}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7" /></svg></ActionIcon></Tooltip>}
       </div>;
     })}</div> : <EmptyState text={ui.noFiles} compact />}
-    {error && <CrmAlert onClose={() => setError("")}>{error}</CrmAlert>}
+    {error && <CrmAlert onClose={() => setError("")}><Text size="sm" style={{ overflowWrap: "anywhere" }}>{error}</Text></CrmAlert>}
     <Modal opened={Boolean(preview)} onClose={() => setPreview(undefined)} title={preview?.name || ui.imagePreview} aria-label={ui.imagePreview} closeButtonProps={{ "aria-label": ui.closePreview }} centered size="auto"><div className="orders-file-preview">{preview && <img className="orders-approved-preview" src={preview.src} alt={preview.name} />}</div></Modal>
     {archiveTarget && <Modal opened centered returnFocus={false} title={ui.orderFileArchiveTitle} onClose={() => { if (!archiving) setArchiveTarget(undefined); }} closeOnEscape={!archiving} closeOnClickOutside={!archiving} closeButtonProps={{ "aria-label": ui.close, disabled: archiving }}>
       <Text fw={600} mb="xs" style={{ overflowWrap: "anywhere" }}>{archiveTarget.name}</Text>

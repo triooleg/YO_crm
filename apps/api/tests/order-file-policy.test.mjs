@@ -8,8 +8,9 @@ import { join } from "node:path";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import express from "express";
 
-import { buildOrderFileName, decodeOrderFile } from "../src/orders/order-file-policy.ts";
+import { buildOrderFileName, decodeOrderFile, orderFileBodyError, orderFileUploadPath } from "../src/orders/order-file-policy.ts";
 
 const orderService = (await readFile(new URL("../src/orders/orders.service.ts", import.meta.url), "utf8")).replace(/\s+/g, "");
 
@@ -25,6 +26,33 @@ test("accepts approved order file types and keeps the stored extension server-ow
 test("rejects executable and oversized order files", () => {
   assert.throws(() => decodeOrderFile({ name: "virus.exe", mimeType: "application/x-msdownload", data: "data:application/x-msdownload;base64,AA==" }), /формат/i);
   assert.throws(() => decodeOrderFile({ name: "large.pdf", mimeType: "application/pdf", data: Buffer.alloc(5 * 1024 * 1024 + 1).toString("base64") }), /5 МБ/i);
+});
+
+test("oversized order attachment requests return a localized 413 before file handling", async t => {
+  const app = express();
+  app.use(express.json({ limit: "8mb" }));
+  app.use(orderFileUploadPath, orderFileBodyError);
+  app.post("/api/orders/:id/files", (_req, res) => res.sendStatus(201));
+  app.use((error, _req, res, _next) => res.status(error.status || 500).json({ handledElsewhere: true }));
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise(resolve => server.once("listening", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const base = `http://127.0.0.1:${server.address().port}/api/orders/order-id`;
+  const post = (path, data) => fetch(`${base}/${path}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ data }),
+  });
+  const normal = await post("files", "small");
+  assert.equal(normal.status, 201);
+  await normal.text();
+  const oversizedData = "A".repeat(8 * 1024 * 1024);
+  for (const path of ["files", "FILES/"]) {
+    const attachment = await post(path, oversizedData);
+    assert.equal(attachment.status, 413);
+    assert.deepEqual(await attachment.json(), { message: "Размер файла должен быть до 5 МБ" });
+  }
+  const other = await post("notes", oversizedData);
+  assert.deepEqual(await other.json(), { handledElsewhere: true });
 });
 
 test("rejects mismatched data URLs, malformed base64, and non-AI PostScript files", () => {

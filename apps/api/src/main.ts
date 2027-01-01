@@ -12,6 +12,7 @@ import { createWebsiteOrdersSecurity, websiteOrdersBodyError } from "./website-o
 import { WebsiteApiKeysService } from './website-api-keys/website-api-keys.service';
 import { historyMigrationBodyParser } from './history-migration/history-migration-security';
 import { productionPlanAccessBodyParser } from './orders/production-plan-access';
+import { orderFileBodyError, orderFileUploadPath } from './orders/order-file-policy';
 
 async function bootstrap() {
   if (recoveryIsolationEnabled()) globalThis.fetch = recoveryFetch(globalThis.fetch);
@@ -52,6 +53,7 @@ async function bootstrap() {
   app.use('/api/history-migration-agent', ...historyMigrationBodyParser('1mb'));
   app.use('/api/admin/history-migration', ...historyMigrationBodyParser('16kb'));
   app.use(json({ limit: "8mb", verify: (request: Request & { rawBody?: Buffer }, _response, buffer) => { request.rawBody = Buffer.from(buffer); } }));
+  app.use(orderFileUploadPath, orderFileBodyError);
   app.use(urlencoded({ extended: true, limit: "8mb" }));
   app.setGlobalPrefix("api");
   app.use(helmet());

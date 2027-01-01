@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test';
+import { randomFillSync } from 'node:crypto';
+import { crc32, deflateSync } from 'node:zlib';
 import { financeFixture } from './order-finance-fixture';
 
 test('archives only the confirmed order attachment and updates the Files card', async ({ page }, info) => {
@@ -83,6 +85,7 @@ test('uploads selected order files once, retains successes and identifies a reje
   await (await picker).setFiles(['first.png', 'second.png', 'third.png'].map(photo));
   await expect(card.getByRole('heading', { name: 'Файлы (2)' })).toBeVisible();
   await expect(card.getByRole('alert')).toContainText('second.png');
+  await expect(card.getByRole('alert')).toContainText('QA: неверный файл');
   expect(attempts).toEqual(['first.png', 'second.png', 'third.png']);
   expect(state.detailReadsAfterMutation).toBe(1);
 
@@ -92,4 +95,69 @@ test('uploads selected order files once, retains successes and identifies a reje
   expect(attempts).toEqual(['first.png', 'second.png', 'third.png', 'second.png']);
   expect(state.detailReadsAfterMutation).toBe(2);
   expect(unexpected).toEqual([]);
+});
+
+test('optimizes an oversized photo before upload and explains the size limit for documents', async ({ page }) => {
+  const { order } = await financeFixture(page);
+  const detail = Object.assign(order, { files: [] as Array<Record<string, unknown>> });
+  const width = 1664, height = 1536, rowSize = width * 3 + 1;
+  const pixels = randomFillSync(Buffer.alloc(height * rowSize));
+  for (let row = 0; row < height; row++) pixels[row * rowSize] = 0;
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 2;
+  function chunk(kind: string, data: Buffer) {
+    const body = Buffer.concat([Buffer.from(kind), data]);
+    const length = Buffer.alloc(4);
+    const checksum = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    checksum.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, checksum]);
+  }
+  const metadata = chunk('tEXt', Buffer.from('Description\0' + 'x'.repeat(300 * 1024)));
+  const photo = Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header), metadata,
+    chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0)),
+  ]);
+  const limit = 5 * 1024 * 1024;
+  const renamedGif = Buffer.alloc(limit + 1);
+  Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64').copy(renamedGif);
+  const metadataEnd = 33 + metadata.length;
+  const animated = Buffer.concat([
+    photo.subarray(0, metadataEnd), chunk('acTL', Buffer.from('0000000200000000', 'hex')), photo.subarray(metadataEnd),
+  ]);
+  const attempts: string[] = [];
+  expect(photo.length * 4 / 3).toBeGreaterThan(8 * 1024 * 1024);
+  await page.route('**/api/orders/discount-order/files', async route => {
+    const { name, mimeType, data } = route.request().postDataJSON();
+    attempts.push(name);
+    if (name === 'proxy-limit.png') return route.fulfill({ status: 413, body: 'Payload Too Large' });
+    const image = Buffer.from(data.split(',')[1], 'base64');
+    if (image.length > limit) return route.fulfill({ status: 500, json: { message: 'Internal server error' } });
+    expect(mimeType).toBe('image/png');
+    expect(image.subarray(0, 8)).toEqual(photo.subarray(0, 8));
+    const file = { id: name, name, path: name, mimeType, sizeBytes: image.length, createdAt: order.createdAt, role: 'GENERAL' };
+    detail.files.push(file);
+    return route.fulfill({ status: 201, json: file });
+  });
+  await page.goto('/?section=orders&orderId=discount-order');
+  const card = page.locator('.orders-approved-card').filter({ has: page.getByRole('heading', { name: /^Файлы \(/ }) });
+  const documentName = `large-${'x'.repeat(164)}.pdf`;
+  await card.locator('input[type="file"]').setInputFiles([
+    { name: 'design.png', mimeType: 'image/png', buffer: photo },
+    { name: documentName, mimeType: 'application/pdf', buffer: Buffer.alloc(limit + 1) },
+    { name: 'renamed.png', mimeType: 'image/png', buffer: renamedGif },
+    { name: 'animated.png', mimeType: 'image/png', buffer: animated },
+    { name: 'proxy-limit.png', mimeType: 'image/png', buffer: photo.subarray(0, 33) },
+  ]);
+  await expect(card.getByRole('heading', { name: 'Файлы (1)' })).toBeVisible();
+  const alert = card.getByRole('alert');
+  await expect(alert).toContainText(`${documentName} (Размер файла должен быть до 5 МБ)`);
+  expect(await alert.locator('p').evaluate(text => text.scrollWidth <= text.clientWidth)).toBe(true);
+  await expect(card.getByRole('alert')).toContainText(/renamed\.png.*не соответствует заявленному формату/);
+  await expect(card.getByRole('alert')).toContainText(/animated\.png.*сохранить все кадры/);
+  await expect(card.getByRole('alert')).toContainText(/proxy-limit\.png.*5 МБ/);
+  expect(attempts).toEqual(['design.png', 'proxy-limit.png']);
 });
