@@ -492,7 +492,10 @@ test("вторичные фильтры не содержат удалённый
 test("новые входящие автоматически поднимаются наверх и обновляются без перезагрузки", () => {
   assert.doesNotMatch(component, /function sortClients/);
   assert.match(component, /const data = page\.items/);
-  assert.match(component, /setInterval\(\(\)\s*=>\s*void refreshInbox\(\),\s*5000\)/);
+  assert.match(component, /setInterval\(refreshWhileVisible,\s*5000\)/);
+  assert.match(component, /document\.visibilityState === "visible"\) void refreshInbox\(\)/);
+  assert.match(component, /addEventListener\("visibilitychange",\s*refreshWhileVisible\)/);
+  assert.match(component, /removeEventListener\("visibilitychange",\s*refreshWhileVisible\)/);
   assert.match(component, /selectedClientId\.current/);
   assert.match(component, /clearInterval\(timer\)/);
 });

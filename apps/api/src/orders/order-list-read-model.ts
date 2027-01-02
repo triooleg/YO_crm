@@ -11,11 +11,13 @@ const DISCIPLINES:Record<string,string>={RHYTHMIC_GYMNASTICS:'Художеств
 const QUICK=['all','active','urgent','deposit','depositShortfall','work','ready','completed','overdue'];
 const SORT=['source','client','model','quantity','deadline','payment','production','delivery','status','created'];
 const WORK=['SCHEDULED','MATERIALS','CUTTING','SEWING','DECORATION','QUALITY_CONTROL'];
-const day=(value:DateValue)=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Kyiv',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(value));
+const kyivDateFormat = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Europe/Kyiv', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+const orderCollator = new Intl.Collator('ru', {numeric: true, sensitivity: 'base'});
+const day = (value: DateValue) => Date.parse(kyivDateFormat.format(new Date(value)));
 function paid(row:Row):number|null {let total=0n;for(const p of row.payments){if(p.voidedAt)continue;const value=p.currency===row.currency?p.amountMinor:p.appliedCurrency===row.currency?p.appliedAmountMinor:null;if(value==null||!Number.isSafeInteger(value)||value<0)return null;total+=BigInt(value);}return total<=BigInt(Number.MAX_SAFE_INTEGER)?Number(total):null;}
 const active=(row:Row)=>!['COMPLETED','CANCELLED'].includes(row.salesStatus);
-const operational=(row:Row)=>!hasManagedEmptyItems(row)&&active(row)&&!['LOST','RETURNED'].includes(row.shippingStatus)&&!['DELIVERED','REVIEW_REQUESTED'].includes(row.salesStatus)&&!shippingEvidence(row).complete;
-const ready=(row:Row)=>operational(row)&&!shippingEvidence(row).hasChildDispatch&&!['SHIPPED','DELIVERED'].includes(row.salesStatus)&&!['SHIPPED','IN_TRANSIT','DELIVERED','RETURNED','LOST'].includes(row.shippingStatus)&&!row.shipment?.trackingNumber?.trim()&&!row.deliveryTrackingCode?.trim()&&!row.shipment?.shippedAt&&!row.shipment?.deliveredAt&&(row.salesStatus==='READY_TO_SHIP'||row.shippingStatus==='READY'||row.productionStatus==='READY');
 export function normalizeOrderListRead(input:OrderListReadQuery){
  const source=normalizeOrderSourceFilter(input.source),page=Number(input.page??1),pageSize=Number(input.pageSize??20),quick=input.quick||'all',status=input.status||'all',discipline=input.discipline||'all',sort=input.sort||'created',direction=input.direction||'desc';
  if(!Number.isSafeInteger(page)||page<1||page>100000||![20,30,50,70,100].includes(pageSize)||!QUICK.includes(quick)||!SORT.includes(sort)||!['asc','desc'].includes(direction)||(status!=='all'&&status!=='active'&&!Object.hasOwn(SALES_LABELS,status)&&!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(status))||(discipline!=='all'&&!Object.hasOwn(DISCIPLINES,discipline)))throw new BadRequestException('Некорректные фильтры или страница заказов');
@@ -26,28 +28,87 @@ export function normalizeOrderListRead(input:OrderListReadQuery){
  return {focusId:input.focusId,source,page,pageSize,quick,status,discipline,sort,direction,...(minClientOrders===undefined?{}:{minClientOrders})};
 }
 export function buildOrderListPage<T extends Row>(records:T[],input:OrderListReadQuery,now=new Date(),statusLabels:ReadonlyMap<string,string>=new Map()) {
- const q=normalizeOrderListRead(input),unique=[...new Map(records.map(row=>[row.id,row])).values()],base=unique.filter(row=>matchesOrderSource(row.orderSource??'UNKNOWN',q.source));
- const days=(row:T)=>row.requiredDeliveryAt?Math.round((Date.parse(day(row.requiredDeliveryAt))-Date.parse(day(now)))/86400000):9999;
- const test=(row:T,key:string)=>key==='all'||key==='active'&&active(row)||key==='urgent'&&operational(row)&&days(row)>=0&&days(row)<=7||key==='deposit'&&active(row)&&paid(row)===0||key==='depositShortfall'&&active(row)&&paid(row)!==null&&paid(row)!<row.depositRequiredMinor||key==='work'&&operational(row)&&WORK.includes(row.productionStatus)||key==='ready'&&ready(row)||key==='completed'&&row.salesStatus==='COMPLETED'||key==='overdue'&&operational(row)&&days(row)<0;
- const metrics={total:base.length,active:base.filter(active).length,unpaid:base.filter(row=>test(row,'deposit')).length,deposit:base.filter(row=>test(row,'depositShortfall')).length,urgent:base.filter(row=>test(row,'urgent')).length,overdue:base.filter(row=>test(row,'overdue')).length,ready:base.filter(ready).length,completed:base.filter(row=>test(row,'completed')).length,work:base.filter(row=>test(row,'work')).length};
- const sourceCounts=ORDER_SOURCES.map(source=>({source,count:unique.filter(row=>(row.orderSource??'UNKNOWN')===source).length}));
- const rows=base.filter(row=>test(row,q.quick)&&(q.status==='all'||q.status==='active'&&active(row)||q.status===row.salesStatusOptionId||q.status===row.salesStatus)&&(q.discipline==='all'||row.discipline===q.discipline));
- const collator=new Intl.Collator('ru',{numeric:true,sensitivity:'base'}),text=(value:DateValue|null|undefined)=>value?new Date(value).toISOString():'';
+ const q = normalizeOrderListRead(input);
+ const unique = new Map<string, T>();
+ for (const row of records) unique.set(row.id, row);
+
+ const metrics = {total: 0, active: 0, unpaid: 0, deposit: 0, urgent: 0, overdue: 0, ready: 0, completed: 0, work: 0};
+ const sourceTotals = new Map<OrderSource, number>();
+ const disciplines = new Set<string>();
+ const rows: T[] = [];
+ const sortValues = new Map<T, string | number | null>();
+ let today: number | undefined;
+
+ for (const row of unique.values()) {
+  const source = row.orderSource ?? 'UNKNOWN';
+  sourceTotals.set(source, (sourceTotals.get(source) ?? 0) + 1);
+  if (row.discipline) disciplines.add(row.discipline);
+  if (!matchesOrderSource(source, q.source)) continue;
+
+  const isActive = active(row);
+  const amount = isActive || q.sort === 'payment' ? paid(row) : null;
+  const unpaid = isActive && amount === 0;
+  const depositShortfall = isActive && amount !== null && amount < row.depositRequiredMinor;
+  const completed = row.salesStatus === 'COMPLETED';
+  const evidence = isActive && !hasManagedEmptyItems(row) &&
+    !['LOST', 'RETURNED'].includes(row.shippingStatus) &&
+    !['DELIVERED', 'REVIEW_REQUESTED'].includes(row.salesStatus) ? shippingEvidence(row) : null;
+  const operational = evidence !== null && !evidence.complete;
+  const deadline = operational && row.requiredDeliveryAt
+    ? Math.round((day(row.requiredDeliveryAt) - (today ??= day(now))) / 86400000)
+    : 9999;
+  const urgent = deadline >= 0 && deadline <= 7;
+  const overdue = deadline < 0;
+  const work = operational && WORK.includes(row.productionStatus);
+  const ready = evidence !== null && operational && !evidence.hasChildDispatch &&
+    !['SHIPPED', 'DELIVERED'].includes(row.salesStatus) &&
+    !['SHIPPED', 'IN_TRANSIT', 'DELIVERED', 'RETURNED', 'LOST'].includes(row.shippingStatus) &&
+    !row.shipment?.trackingNumber?.trim() && !row.deliveryTrackingCode?.trim() &&
+    !row.shipment?.shippedAt && !row.shipment?.deliveredAt &&
+    (row.salesStatus === 'READY_TO_SHIP' || row.shippingStatus === 'READY' || row.productionStatus === 'READY');
+
+  metrics.total++;
+  metrics.active += Number(isActive);
+  metrics.unpaid += Number(unpaid);
+  metrics.deposit += Number(depositShortfall);
+  metrics.completed += Number(completed);
+  metrics.urgent += Number(urgent);
+  metrics.overdue += Number(overdue);
+  metrics.work += Number(work);
+  metrics.ready += Number(ready);
+
+  const matchesQuick = { all: true, active: isActive, urgent, deposit: unpaid, depositShortfall, work, ready, completed, overdue };
+  const matchesStatus = q.status === 'all' || (q.status === 'active' && isActive) ||
+    q.status === row.salesStatusOptionId || q.status === row.salesStatus;
+  if (!matchesQuick[q.quick as keyof typeof matchesQuick] || !matchesStatus ||
+      (q.discipline !== 'all' && row.discipline !== q.discipline)) continue;
+
+  rows.push(row);
+  if (q.sort === 'payment') sortValues.set(row, amount === null ? null : Math.max(0, row.priceMinor - amount));
+ }
+ const sourceCounts = ORDER_SOURCES.map(source => ({source, count: sourceTotals.get(source) ?? 0}));
+ const text=(value:DateValue|null|undefined)=>value?new Date(value).toISOString():'';
  const value=(row:T):string|number|null=>{
   if(q.sort==='client')return row.client.displayName;
   if(q.sort==='model')return `${row.items[0]?.name||row.notes||'Дизайн не указан'}|${DISCIPLINES[row.discipline||'']||'Не указан'}`;
   if(q.sort==='quantity')return row.items.reduce((n,item)=>n+(item.quantity??0),0);
   if(q.sort==='deadline')return row.requiredDeliveryAt?new Date(row.requiredDeliveryAt).getTime():null;
-  if(q.sort==='payment'){const amount=paid(row);return amount===null?null:Math.max(0,row.priceMinor-amount);}
   if(q.sort==='source')return row.orderSource??'UNKNOWN';
   if(q.sort==='production')return `${text(row.productionSlot?.startsAt)}|${row.productionStatus}`;
   if(q.sort==='status')return statusLabels.get(row.salesStatusOptionId??row.salesStatus)??SALES_LABELS[row.salesStatus]??row.salesStatus;
   if(q.sort==='delivery'){const country=(row.deliveryAddressSet?row.country:row.country||row.client.country)||'',place=row.deliveryAddressSet?row.deliveryAddressText||[row.deliveryAddressLine1,row.deliveryAddressLine2,row.deliveryCity,row.deliveryRegion,row.deliveryPostalCode,row.country].filter(Boolean).join(', '):[row.client.address,row.client.city,row.client.postalCode,row.country||row.client.country].filter(Boolean).join(', ');return `${country.trim().replace(/^[A-Z]{2}\s+/i,'')||'Адрес не указан'}|${place||'Адрес не указан'}|${SHIPPING_LABELS[row.shippingStatus]||row.shippingStatus}`;}
   return new Date(row.createdAt).getTime();
  };
- rows.sort((a,b)=>{const x=value(a),y=value(b),missing=(z:unknown)=>z===null||z===undefined||z==='';if(missing(x)!==missing(y))return missing(x)?1:-1;const compare=typeof x==='number'&&typeof y==='number'?x-y:collator.compare(String(x??''),String(y??''));return compare*(q.direction==='asc'?1:-1)||collator.compare(a.number,b.number)||collator.compare(a.id,b.id);});
+ const sortValue = (row: T) => {
+  const cached = sortValues.get(row);
+  if (cached !== undefined) return cached;
+  const computed = value(row);
+  sortValues.set(row, computed);
+  return computed;
+ };
+ rows.sort((a,b)=>{const x=sortValue(a),y=sortValue(b),missing=(z:unknown)=>z===null||z===undefined||z==='';if(missing(x)!==missing(y))return missing(x)?1:-1;const compare=typeof x==='number'&&typeof y==='number'?x-y:orderCollator.compare(String(x??''),String(y??''));return compare*(q.direction==='asc'?1:-1)||orderCollator.compare(a.number,b.number)||orderCollator.compare(a.id,b.id);});
  const total=rows.length,focusIndex=q.focusId?rows.findIndex(row=>row.id===q.focusId):-1,page=focusIndex>=0?Math.floor(focusIndex/q.pageSize)+1:Math.min(q.page,Math.max(1,Math.ceil(total/q.pageSize)));
- return {focusFound:!q.focusId||focusIndex>=0,items:rows.slice((page-1)*q.pageSize,page*q.pageSize),total,page,pageSize:q.pageSize,metrics,sources:{total:unique.length,websiteCount:sourceCounts.find(row=>row.source==='WEBSITE')!.count,breakdown:sourceCounts},disciplines:[...new Set(unique.map(row=>row.discipline).filter((x):x is string=>Boolean(x)))]};
+ return {focusFound:!q.focusId||focusIndex>=0,items:rows.slice((page-1)*q.pageSize,page*q.pageSize),total,page,pageSize:q.pageSize,metrics,sources:{total:unique.size,websiteCount:sourceTotals.get('WEBSITE')??0,breakdown:sourceCounts},disciplines:[...disciplines]};
 }
 
 /** Only fields needed for aggregate facets, eligibility and sorting. No files, measurement values or history. */

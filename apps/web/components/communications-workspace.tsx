@@ -1164,8 +1164,18 @@ export function CommunicationsWorkspace({onNavigate:navigate,onRegisterBeforeLea
     api("/communications/templates")
       .then(setTemplates)
       .catch((e) => setError((e as Error).message));
-    const timer = setInterval(() => void refreshInbox(), 5000);
-    return () => {clearInterval(timer);listRequestSequence.current++;refreshRequestSequence.current++;openSequence.current++};
+    const refreshWhileVisible = () => {
+      if (document.visibilityState === "visible") void refreshInbox();
+    };
+    const timer = setInterval(refreshWhileVisible, 5000);
+    document.addEventListener("visibilitychange", refreshWhileVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshWhileVisible);
+      listRequestSequence.current++;
+      refreshRequestSequence.current++;
+      openSequence.current++;
+    };
   }, []);
   useEffect(() => {
     if (!preview) return;

@@ -30,7 +30,7 @@ test('paged and legacy threshold 2/3 count cancelled orders, exclude archives an
 });
 
 test('page changes do not change eligibility or KPI totals and one global aggregate is issued per request',async()=>{
- const f=fixture();for(const page of ['1','2','3']){f.calls.length=0;const result=await f.service.list(undefined,{minClientOrders:3,page,pageSize:'20'});assert.equal(result.total,45);assert.equal(result.metrics.total,45);assert.equal(result.sources.websiteCount,21);assert.equal(result.items.length,page==='3'?5:20);assert.equal(f.calls.filter(c=>c.kind==='group').length,1);assert.equal(f.calls.filter(c=>c.kind==='many').length,3);assert.equal(f.calls[0].kind,'transaction');assert.equal(f.calls[0].options.isolationLevel,'RepeatableRead');}
+ const f=fixture();for(const page of ['1','2','3']){f.calls.length=0;const result=await f.service.list(undefined,{minClientOrders:3,page,pageSize:'20'});assert.equal(result.total,45);assert.equal(result.metrics.total,45);assert.equal(result.sources.websiteCount,21);assert.equal(result.items.length,page==='3'?5:20);assert.equal(f.calls.filter(c=>c.kind==='group').length,1);assert.equal(f.calls.filter(c=>c.kind==='many').length,2);assert.equal(f.calls[0].kind,'transaction');assert.equal(f.calls[0].options.isolationLevel,'RepeatableRead');}
 });
 
 test('empty eligibility fails closed in paged/legacy including the valid upper bound',async()=>{

@@ -222,7 +222,7 @@ test("производственный план соответствует ут�
 
   await page.getByRole("combobox", { name: "Порядок заказов" }).click();
   await page.getByRole("option", { name: "Ближайшая дата отправки" }).click();
-  await expect(page.locator(".production-order-main strong").first()).toHaveText("KC-640");
+  await expect(page.locator(".production-order-main > span > button").first()).toHaveText("KC-640");
 
   await page.locator(".timeline-bar").first().hover();
   const slotPreview = page.locator(".production-slot-preview");

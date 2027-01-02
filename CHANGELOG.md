@@ -1,5 +1,10 @@
 # Журнал версий Yoleotard CRM
 
+## [0.24.5] - 2027-01-02
+
+- Faster order lists and production calendar calculations.
+- Reduced background inbox traffic and temporary Chatwoot attachment memory.
+
 ## [0.24.4] - 2027-01-01
 
 - Крупные фото в разделе «Файлы» заказа подготавливаются к загрузке, а при отказе CRM показывает причину для каждого файла.

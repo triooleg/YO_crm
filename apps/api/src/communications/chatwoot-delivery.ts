@@ -33,7 +33,12 @@ export function chatwootMultipartBody(content: string, attachment: ChatwootUploa
   form.set("private", "false");
   if (content) form.set("content", content);
   for (const file of Array.isArray(attachment) ? attachment : [attachment]) {
-    form.append("attachments[]", new Blob([Uint8Array.from(file.bytes).buffer], { type: file.mimeType }), file.name);
+    const { buffer, byteOffset, byteLength } = file.bytes;
+    // Blob snapshots a normal buffer itself. Keep the view bounds for pooled Node buffers.
+    const bytes = buffer instanceof ArrayBuffer
+      ? new Uint8Array(buffer, byteOffset, byteLength)
+      : Uint8Array.from(file.bytes);
+    form.append("attachments[]", new Blob([bytes], { type: file.mimeType }), file.name);
   }
   return form;
 }

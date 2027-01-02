@@ -20,7 +20,7 @@ test('paged list exposes lifetime nonarchived client orderCount independent of s
   calls.length=0;const result=await service.list('Synthetic A',{page,pageSize:'20',status:'NEW_LEAD',source:'WEBSITE'});
   assert.equal(result.total,21);assert.equal(result.items.length,page==='1'?20:1);
   for(const row of result.items){assert.equal(row.client.orderCount,45);assert.equal(Object.hasOwn(row.client,'_count'),false);assert.equal(row.client.email,'a@example.invalid');}
-  assert.equal(calls.filter(call=>call.kind==='many').length,3,'candidate, source and rich reads stay constant, not one read per client');
+  assert.equal(calls.filter(call=>call.kind==='many').length,2,'one candidate/source read and one rich page read, without per-client reads');
  }
 });
 

@@ -5,7 +5,7 @@ import type { SalesStatisticsService } from '../overview/sales-statistics.servic
 import type { TaxesService } from "../taxes/taxes.service";
 import { createMeasurementData, inheritMeasurementDefinition } from "../clients/measurement-data";
 import { assertAssignmentMutable, assignmentOrderSelect, assertItemAssignmentMutable, assertParentBodyProductionChange } from "./order-assignment-eligibility";
-import {classifyOrderSource,loadOrderSourceMap,manualOrderSourceAtCreation,matchesOrderSource,persistOrderSourceOverride} from './order-source';
+import {classifyOrderSource,loadOrderSourceMap,manualOrderSourceAtCreation,matchesOrderSource,orderOriginSelect,persistOrderSourceOverride,type OrderSource} from './order-source';
 import {orderListCandidateSelect,buildOrderListPage,normalizeOrderListRead,clientHistoryOrderSelect,normalizeClientHistoryPage,normalizeOrderClientId,requireActiveOrderClient,summarizeClientOrderStatuses,presentClientHistoryOrder,presentClientHistoryCurrencyTotals,type OrderListReadQuery} from './order-list-read-model';
 import {clientHistoryFilters} from './order-client-history';
 import {canonicalWorkspaceClientId} from '../clients/clients-workspace-read';
@@ -204,19 +204,32 @@ export class OrdersService {
         payments: { where: { voidedAt: null }, select: { id: true, amountMinor: true, currency: true, appliedAmountMinor: true, appliedCurrency: true, exchangeRateSnapshot: true, method: true, receivedAt: true, reference: true, notes: true }, orderBy: { receivedAt: "desc" } }, shipment: true, invoices: { where: { archivedAt: null }, select: { id: true, number: true, status: true, language: true, currency: true, templateKey: true, documentOptions: true, totalMinor: true, issueDate: true }, orderBy: { createdAt: "desc" } },
       } satisfies Prisma.OrderSelect;
       if(paged){
-        const candidates:Prisma.OrderGetPayload<{select:typeof orderListCandidateSelect}>[]=[];let cursor:string|undefined;
-        for(;;){const batch=await db.order.findMany({where,select:orderListCandidateSelect,orderBy:{id:'asc'},take:500,...(cursor?{cursor:{id:cursor},skip:1}:{})});candidates.push(...batch);if(batch.length<500)break;cursor=batch.at(-1)!.id;}
-        const origins=await loadOrderSourceMap(db,candidates.map(order=>order.id));
+        const candidateSelect = {...orderListCandidateSelect, ...orderOriginSelect};
+        const candidates: (Prisma.OrderGetPayload<{ select: typeof orderListCandidateSelect }> & { orderSource: OrderSource })[] = [];
+        let cursor: string | undefined;
+        for (;;) {
+          const batch = await db.order.findMany({
+            where, select: candidateSelect, orderBy: { id: 'asc' }, take: 500,
+            ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+          });
+          for (const row of batch) {
+            const orderSource = classifyOrderSource(row);
+            const { sourceSystem, sourceAccount, sourceLinkMode, externalId, externalData, activities, ...order } = row;
+            candidates.push({ ...order, orderSource });
+          }
+          if (batch.length < 500) break;
+          cursor = batch.at(-1)!.id;
+        }
         const statusLabels = new Map<string, string>();
         if (options.sort === 'status') {
           const optionsWithLabels = await db.orderStatusOption.findMany({ select: { id: true, label: true } });
           for (const option of optionsWithLabels) if (option.label) statusLabels.set(option.id, option.label);
         }
-        const result=buildOrderListPage(candidates.map(order=>({...order,orderSource:origins[order.id]??'UNKNOWN'})),overview??{},new Date(),statusLabels);
+        const result=buildOrderListPage(candidates,overview??{},new Date(),statusLabels);
         const pageIds=result.items.map(order=>order.id);
         const rich=pageIds.length?await db.order.findMany({where:{id:{in:pageIds},...(clientId===undefined?{}:{clientId})},select:richSelect,take:options.pageSize}):[];
         const byId=new Map(rich.map(order=>[order.id,order]));
-        return {...result,...(clientFilter?{clientFilter}:{}),items:pageIds.map(id=>{const order=byId.get(id)!;const {compositionOperations,_count,externalData,...visible}=order;return {...visible,...(visible.invoices?{invoices:visible.invoices.map(presentInvoice)}:{}),websiteCardFeeMinor:websiteOrderCardFee(order),compositionManaged:Boolean(compositionOperations?.length||_count?.items&&!visible.items.length),orderSource:origins[id]??'UNKNOWN',client:presentOrderClient(order.client)};})};
+        return {...result,...(clientFilter?{clientFilter}:{}),items:result.items.map(({id,orderSource})=>{const order=byId.get(id)!;const {compositionOperations,_count,externalData,...visible}=order;return {...visible,...(visible.invoices?{invoices:visible.invoices.map(presentInvoice)}:{}),websiteCardFeeMinor:websiteOrderCardFee(order),compositionManaged:Boolean(compositionOperations?.length||_count?.items&&!visible.items.length),orderSource,client:presentOrderClient(order.client)};})};
       }
       const orders=await db.order.findMany({where,orderBy:[{requiredDeliveryAt:'asc'},{createdAt:'desc'}],select:richSelect});
       const origins=await loadOrderSourceMap(db,orders.map(order=>order.id));

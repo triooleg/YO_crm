@@ -229,17 +229,46 @@ export function productionSlotTimingPresentation(order: Pick<ProductionOrderView
 
 export function buildProductionMetrics(orders: ProductionOrderView[], base: Date, days: number, capacityPerDay: number, requiredWindowDays: number) {
   const visibleDays = Array.from({ length: days }, (_, index) => productionAddDays(base, index));
-  const scheduled = orders.filter((order) => Boolean(order.productionSlot));
-  const dailyLoad = visibleDays.map((day) => scheduled.filter((order) => {
-    const slot = order.productionSlot!;
-    return day >= productionLocalDate(slot.startsAt) && day <= productionLocalDate(slot.endsAt);
-  }).length);
-  const depositReceived = orders.filter((order) => {
+  const visibleTimes = visibleDays.map((day) => day.getTime());
+  const changes = Array<number>(visibleDays.length + 1).fill(0);
+
+  function findDayBoundary(time: number, after: boolean) {
+    let low = 0;
+    let high = visibleTimes.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      const day = visibleTimes[middle]!;
+      if (day < time || (after && day === time)) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  }
+
+  let scheduled = 0;
+  let depositReceived = 0;
+  let paymentUnknown = 0;
+  let awaitingPayment = 0;
+  for (const order of orders) {
     const payment = paymentPresentation(order).code;
-    return payment === "deposit" || payment === "paid";
-  }).length;
-  const paymentUnknown = orders.filter(order => paymentPresentation(order).code === "unknown").length;
-  const awaitingPayment = orders.filter(order=>['unpaid','partial'].includes(paymentPresentation(order).code)).length;
+    if (payment === "deposit" || payment === "paid") depositReceived++;
+    if (payment === "unknown") paymentUnknown++;
+    if (payment === "unpaid" || payment === "partial") awaitingPayment++;
+
+    const slot = order.productionSlot;
+    if (!slot) continue;
+    scheduled++;
+    const start = productionLocalDate(slot.startsAt).getTime();
+    const end = productionLocalDate(slot.endsAt).getTime();
+    if (!(start <= end)) continue;
+    // Add and remove the order at the boundaries of its inclusive calendar range.
+    const first = findDayBoundary(start, false);
+    const afterLast = findDayBoundary(end, true);
+    changes[first]!++;
+    changes[afterLast]!--;
+  }
+
+  let load = 0;
+  const dailyLoad = visibleTimes.map((_, index) => (load += changes[index]!));
   const averagePercent = days ? Math.round(dailyLoad.reduce((sum, value) => sum + value, 0) / days / capacityPerDay * 100) : 0;
   const peakPercent = Math.round(Math.max(0, ...dailyLoad) / capacityPerDay * 100);
   let nextWindow: string | null = null;
@@ -249,7 +278,7 @@ export function buildProductionMetrics(orders: ProductionOrderView[], base: Date
       break;
     }
   }
-  return { total: orders.length, scheduled: scheduled.length, depositReceived, awaitingPayment, paymentUnknown, dailyLoad, averagePercent, peakPercent, nextWindow };
+  return { total: orders.length, scheduled, depositReceived, awaitingPayment, paymentUnknown, dailyLoad, averagePercent, peakPercent, nextWindow };
 }
 
 export function orderMatchesProductionFilters(order: ProductionOrderView, filters: ProductionFilters, today: Date = new Date()) {

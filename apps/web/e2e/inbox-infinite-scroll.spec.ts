@@ -198,3 +198,38 @@ test('пересечение страниц не создаёт дублей и 
  await scrollEnd(page);await expect(rows).toHaveCount(29);await expect(rows.filter({hasText:'Контакт 14'})).toHaveCount(1);
  await scrollEnd(page);await expect(rows).toHaveCount(44);expect(requests.filter(r=>r.offset>0).map(r=>r.offset)).toEqual([15,30]);
 });
+
+test('в фоне пропускает опрос, а при возврате сразу показывает новое сообщение', async ({page}) => {
+  const start = new Date('2026-12-01T12:00:00Z');
+  await page.clock.install({time: start});
+  await page.clock.pauseAt(new Date(start.getTime() + 1000));
+  const listRequests = await setup(page, {draft:true});
+  let detailRequests = 0;
+  let hasNewMessage = false;
+  const draft = {id:'draft',direction:'OUTBOUND',status:'DRAFT',channel:'CHATWOOT',createdAt:start.toISOString(),content:'Черновик в фоне'};
+  const incoming = {id:'incoming',direction:'INBOUND',status:'RECEIVED',channel:'CHATWOOT',createdAt:start.toISOString(),content:'Новое сообщение после возврата'};
+  await page.route('**/api/communications/contact-0', route => {
+    detailRequests++;
+    return route.fulfill({json:{messages:hasNewMessage ? [draft, incoming] : [draft]}});
+  });
+  await page.goto('/?section=inbox');
+  const editor = page.locator('.communications-compose textarea');
+  await expect(editor).toHaveValue(draft.content);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', {configurable:true, value:'hidden'});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const before = [listRequests.length, detailRequests];
+  hasNewMessage = true;
+  await page.clock.runFor(5100);
+  // Network events are delivered outside the page clock.
+  await page.waitForTimeout(250);
+  expect([listRequests.length, detailRequests]).toEqual(before);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', {configurable:true, value:'visible'});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect(page.getByText(incoming.content, {exact:true})).toBeVisible();
+  expect([listRequests.length, detailRequests]).toEqual(before.map(count => count + 1));
+  await expect(editor).toHaveValue(draft.content);
+});

@@ -77,3 +77,18 @@ test("Chatwoot sends all selected photos in one multipart message", () => {
   assert.equal(form.get("content"), "Two views");
   assert.deepEqual(form.getAll("attachments[]").map(file => file.name), ["front.png", "back.png"]);
 });
+
+test("Chatwoot multipart snapshots only the selected view of each buffer", async () => {
+  const pooled = Buffer.from([8, 1, 2, 9]).subarray(1, 3);
+  const shared = new Uint8Array(new SharedArrayBuffer(4));
+  shared.set([8, 3, 4, 9]);
+  const form = chatwootMultipartBody("", [
+    { bytes: pooled, name: "pooled.jpg", mimeType: "image/jpeg" },
+    { bytes: shared.subarray(1, 3), name: "shared.jpg", mimeType: "image/jpeg" },
+  ]);
+  pooled.fill(0);
+  shared.fill(0);
+  const files = form.getAll("attachments[]");
+  const contents = await Promise.all(files.map(async (file) => [...new Uint8Array(await file.arrayBuffer())]));
+  assert.deepEqual(contents, [[1, 2], [3, 4]]);
+});
