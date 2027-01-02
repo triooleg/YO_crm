@@ -1,0 +1,8 @@
+interface:
+  display_name: "Оптимизация кода"
+  short_description: "Поиск дублей, упрощение кода и проверка ускорения"
+  default_prompt: "Используй $code-polish для ревью изменений и отметь подтверждённые дубли, риски и возможности ускорения."
+  icon_small: "./assets/icon.svg"
+  icon_large: "./assets/icon.svg"
+policy:
+  allow_implicit_invocation: true

@@ -107,6 +107,18 @@ consumer rules are in `docs/agents/domain.md`.
   is absent, review the complete staged, unstaged and untracked diff directly
   against the chosen base on both Standards and Spec axes, then run all roles in
   `.agents/README.md`.
+### Code Polish
+
+When writing or reviewing code, use the principles in
+`.agents/skills/code-polish/SKILL.md` within the scope of the current change.
+Check for existing implementations before adding helpers or dependencies, keep
+behavior and safeguards intact, and measure changes that claim a performance
+benefit with repeatable before-and-after runs on the same inputs.
+
+Use `$code-polish` for targeted review. If it is absent from the current skill
+catalog, read `.agents/skills/code-polish/SKILL.md` directly. Run project-wide
+optimization only when the user explicitly requests it in a separate task.
+
 ## Repository map and commands
 
 - `apps/web`: Next.js user interface. `apps/api`: NestJS REST API.
